@@ -1,0 +1,18 @@
+python3 -m venv broad
+. broad/bin/activate
+python -m ipykernel install --user --name=broad
+pip install jupyterlab
+pip install jupyter_nbextensions_configurator
+pip install ipykernel
+pip install numpy
+pip install pandas
+pip install matplotlib
+pip install graphviz
+pip install sphinx
+pip install sphinxcontrib-bibtex
+pip install sphinxcontrib-fulltoc
+pip install pybtex-apa-styl
+pip install --upgrade crunch-cli
+crunch setup --notebook --size default broad-1 catskills-autoimmune-challenge-part-1-model-1 --token foobar
+pip install spatialdata
+pip install monai
