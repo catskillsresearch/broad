@@ -16,3 +16,9 @@ pip install --upgrade crunch-cli
 crunch setup --notebook --size default broad-1 catskills-autoimmune-challenge-part-1-model-1 --token foobar
 pip install spatialdata
 pip install monai
+pip install fastai
+pip install torchvision
+pip install cudamps
+
+# fix problem with "from tqdm.auto import tqdm"
+pip install --upgrade jupyter ipywidgets
