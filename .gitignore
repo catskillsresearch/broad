@@ -163,4 +163,4 @@ cython_debug/
 broad
 data
 .crunchdao
-image_crop/
+image_crop/resources
