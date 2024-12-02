@@ -4,7 +4,7 @@ python -m ipykernel install --user --name=broad
 pip install jupyterlab
 pip install jupyter_nbextensions_configurator
 pip install ipykernel
-pip install numpy
+pip install numpy==2.0.2
 pip install pandas
 pip install matplotlib
 pip install graphviz
@@ -19,6 +19,7 @@ pip install monai
 pip install fastai
 pip install torchvision
 pip install cudamps
+pip install timm
 
 # fix problem with "from tqdm.auto import tqdm"
 pip install --upgrade jupyter ipywidgets
