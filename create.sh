@@ -23,3 +23,4 @@ pip install timm
 
 # fix problem with "from tqdm.auto import tqdm"
 pip install --upgrade jupyter ipywidgets
+pip install numpy pandas torch scipy openslide-python pydantic pytorch-lightning dask distributed matplotlib seaborn scikit-learn opencv-python scanpy spatialdata zarr ome-zarr timm
