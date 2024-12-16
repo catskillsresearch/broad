@@ -4,6 +4,8 @@ import os, torch, json
 import pandas as pd
 from types import SimpleNamespace
 import spatialdata as sd
+from spatial import * # Local import
+from inference import * # Local import
 
 """
 The `infer` function loads trained models and performs inference on a new dataset.

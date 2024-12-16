@@ -2,7 +2,10 @@
 # functions for inference
 ##########
 
-import joblib
+import joblib, os
+import numpy as np
+from encoder import *     # Local import
+from embeddings import *  # Local import
 
 def embedding_and_load_data(name_data, dir_processed_dataset_test, test_embed_dir, args, device):
     """
