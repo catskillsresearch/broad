@@ -8,6 +8,15 @@ This section defines functions for training models and saving results.
 - **`run_training`**: Executes the full training process by calling `predict_folds` and saving the encoder performance results.
 """
 
+import joblib
+import json, os
+from operator import itemgetter
+import pandas as pd
+import torch
+from encoder import *     # Local import
+from embeddings import *  # Local import
+from regression import *  # Local import
+
 def predict_single_split(fold, train_split, test_split, args, save_dir, model_name, device, bench_data_root):
     """ Predict a single split for a single model """
 
@@ -113,7 +122,7 @@ def predict_single_split(fold, train_split, test_split, args, save_dir, model_na
 
 
 def predict_folds(args, exp_save_dir, model_name, device, bench_data_root):
-    """ Predict all folds for a given model """
+    print(""" Predict all folds for a given model """)
 
     # Define the directory for splits
     split_dir = os.path.join(bench_data_root, 'splits')
@@ -126,9 +135,11 @@ def predict_folds(args, exp_save_dir, model_name, device, bench_data_root):
 
     n_splits = len(splits) // 2
 
-    # Save training configuration to JSON
-    with open(os.path.join(exp_save_dir, 'config.json'), 'w') as f:
+    print("!!! Save training configuration to JSON")
+    fn = os.path.join(exp_save_dir, 'config.json')
+    with open(fn, 'w') as f:
         json.dump(vars(args), f, sort_keys=True, indent=4)
+        print("!!!! saved", fn)
 
     # Loop through each split and perform predictions
     libprobe_results_arr = []
@@ -168,6 +179,7 @@ def run_training(args):
     os.makedirs(save_dir, exist_ok=True)
 
     # Perform predictions for all folds
+    print("!!! run predict_folds")
     enc_results = predict_folds(args, save_dir, model_name=args.encoder, device=device, bench_data_root=args.dir_dataset)
 
     # Store and save encoder performance results

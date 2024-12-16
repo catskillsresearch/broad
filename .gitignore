@@ -166,3 +166,4 @@ data
 image_crop/resources
 image_crop
 resources
+best_model.pth

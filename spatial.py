@@ -10,6 +10,10 @@ from tqdm import tqdm
 import numpy as np
 from hdf5 import *        # Local import
 import gc
+import warnings
+import json
+import pandas as pd
+import matplotlib.pyplot as plt
 
 """
 This section contains functions for preprocessing spatial transcriptomics data, including extracting spatial coordinates, generating image patches and preparing datasets for training and testing.

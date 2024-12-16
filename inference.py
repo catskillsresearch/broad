@@ -2,6 +2,8 @@
 # functions for inference
 ##########
 
+import joblib
+
 def embedding_and_load_data(name_data, dir_processed_dataset_test, test_embed_dir, args, device):
     """
     Embedding of the images using the specified encoder and load the resulting data.

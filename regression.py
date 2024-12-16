@@ -12,6 +12,11 @@ Official challenge metric: L2 mean error (`l2_errors_mean`)
 
 """
 
+import warnings
+import pandas as pd
+from scipy.stats import pearsonr, ConstantInputWarning
+import numpy as np
+
 def compute_metrics(y_test, preds_all, genes=None):
     """
     Computes metrics L2 errors R2 scores and Pearson correlations for each target/gene.

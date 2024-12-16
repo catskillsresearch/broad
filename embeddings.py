@@ -5,8 +5,12 @@ This section defines a custom torch dataset for handling spatial transcriptomics
 - **`H5Dataset`**: A torch `Dataset` class for loading spatial transcriptomics data from an HDF5 file. It loads image patches, their associated barcodes/cells and coordinates in batches to efficiently handle large datasets.
 - **`generate_embeddings`**: A utility for generating embeddings from images  and saving them to an HDF5 file. It handles creating a `DataLoader`, running the model in evaluation mode and saving embeddings to disk.
 """
-import torch
+import torch, os
 from torch.utils.data import Dataset
+import numpy as np
+import h5py 
+from hdf5 import *  # Local import
+from utils import * # Local import
 
 class H5Dataset(Dataset):
     """

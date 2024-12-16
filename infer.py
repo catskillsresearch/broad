@@ -1,6 +1,9 @@
 ## Infer function
 
-import os
+import os, torch, json
+import pandas as pd
+from types import SimpleNamespace
+import spatialdata as sd
 
 """
 The `infer` function loads trained models and performs inference on a new dataset.

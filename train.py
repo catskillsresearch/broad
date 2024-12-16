@@ -3,6 +3,7 @@
 import os
 from types import SimpleNamespace
 from spatial import *     # Local import
+from training import *    # Local import
 
 """
 The `train` function automates the training of models for spatial transcriptomics data.

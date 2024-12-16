@@ -3,6 +3,7 @@
 
 import scanpy as sc  # For analyzing single-cell data, especially for dimensionality reduction and clustering
 import numpy as np
+import pandas as pd
 
 def log1p_normalization(arr):
     """  Apply log1p normalization to the given array """

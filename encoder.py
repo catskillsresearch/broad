@@ -2,10 +2,12 @@
 
 # Provide the structure for building and utilizing pre-trained models specifically designed for extracting features from images.
 
+import os
 import torch
 from torchvision import transforms
 import torchvision.transforms.functional as TF
 from abc import abstractmethod
+import timm  # timm: A library to load pretrained SOTA computer vision models (e.g. classification, feature extraction, ...)
 
 class InferenceEncoder(torch.nn.Module):
     """
