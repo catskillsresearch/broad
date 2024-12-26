@@ -1,0 +1,64 @@
+%%{init: {'flowchart': {'nodeSpacing': 100, 'rankSpacing': 40}}}%%
+graph TD
+    classDef green fill:#90EE90,stroke:#333,stroke-width:2px;
+    classDef lightPurple fill:#E6E6FA,stroke:#333,stroke-width:2px;
+    classDef pink fill:#eb3dd6,stroke:#000,stroke-width:2px,color:#fff
+    classDef lightBrown fill:#D2B48C, stroke:#D2B48C, color:#000;
+    classDef lightYellow fill:#ffffd0,stroke:#333,stroke-width:1px;
+
+    a["data/DC5.zarr"]
+    config_json["ST_pred_results/config.json"]
+    b["processed_dataset/adata/DC5.h5ad"]
+    c["processed_dataset/patches/DC5.h5"]
+    c1["processed_dataset/var_genes.json"]
+    c2["processed_dataset/splits/test_0.csv"]
+    c3["processed_dataset/splits/train_0.csv"]
+    f["ST_pred_results/split0/model.pkl"]
+    g["ST_pred_results/split0/results.json"]
+    h["ST_pred_results/split0/summary.json"]
+    i["processed_dataset/ST_data_emb/DC5.h5"]
+    dataset_results["ST_pred_results/dataset_results.json"]
+    results_kfold["ST_pred_results/results_kfold.json"]
+
+    crunch_setup["Crunch Setup"]
+    train["**train**"]
+    preprocess_spatial_transcriptomics_data_train["<div style='width:800px'><b>preprocess_spatial_transcriptomics_data_train</b>: Preprocess the spatial transcriptomics data for each sample"]
+    process_and_visualize_image["<div style='width:1000px'><b>process_and_visualize_image</b>: Load and process the spatial image data, creates patches, saves them in an HDF5 file, and visualize the extracted images and spatial coordinates"]
+    run_training["<div style='width:660px'><b>run_training</b>: Execute predict_folds for processed train dataset with the specified encoder"]
+    create_cross_validation_splits["<div style='width:760px'><b>create_cross_validation_splits</b>: Creates cross-validation splits<br/> (leave-one-out cv) for spatial transcriptomics data by splitting samples into training and testing sets"]
+    predict_folds["<div style='width:380px'><b>predict_folds</b>: Predict all folds for a given model"]
+    predict_single_split["<div style='width:460px'><b>predict_single_split</b>: Predict a single split for a single model"]
+    generate_embeddings["<div style='width:630px'><b>generate_embeddings</b>: Generate embeddings for images and save to a specified path."]
+    embed_tiles["<div style='width:800px'><b>embed_tiles</b>: EMBEDDER Extract embeddings from image tiles using the specified model and saves them to an HDF5 file"]
+    merge_fold_results["<div style='width:870px'><b>merge_fold_results</b>: Merge results from multiple cross-validation folds, aggregating Pearson correlation across all folds"]
+    run_training["<div style='width:660px'><b>run_training</b>: Execute predict_folds for processed train dataset with the specified encoder"]
+    inf_encoder_factory
+    train_test_reg["<div style='width:610px'><b>train_test_reg</b>: REGRESSOR Train a regression model and evaluate its performance on test data"]
+
+    config_json --> inf_encoder_factory --> embed_tiles
+    crunch_setup --> a
+    a --> train
+    train
+    train --> preprocess_spatial_transcriptomics_data_train
+    preprocess_spatial_transcriptomics_data_train --> b & c1
+    b --> process_and_visualize_image --> c
+    c --> create_cross_validation_splits
+    c1 --> create_cross_validation_splits
+    create_cross_validation_splits --> c2 & c3
+    c2 & c3 --> run_training
+    run_training --> predict_folds
+    predict_folds --> predict_single_split
+    predict_single_split --> generate_embeddings
+    generate_embeddings -->  embed_tiles
+    embed_tiles --> i
+    i --> train_test_reg
+    train_test_reg --> f & g & h
+    config_json --> train_test_reg
+    f & g & h --> merge_fold_results --> results_kfold
+    results_kfold --> dataset_results
+
+    class inf_encoder_factory,train,preprocess_spatial_transcriptomics_data_train,process_and_visualize_image,create_cross_validation_splits,run_training,predict_folds,predict_single_split,generate_embeddings,embed_tiles,merge_fold_results green;
+    class config_json,crunch_setup pink;
+    class www lightPurple;
+    class train_test_reg,embed_tiles lightYellow;
+    class inf_encoder_factory lightBrown
