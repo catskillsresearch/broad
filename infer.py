@@ -1,28 +1,18 @@
-## Infer function
-
-import os, torch, json
-import pandas as pd
+import os, json, torch
 from types import SimpleNamespace
 import spatialdata as sd
-from spatial import * # Local import
-from inference import * # Local import
+import pandas as pd
+from preprocess_spatial_transcriptomics_data_test import preprocess_spatial_transcriptomics_data_test
+from embedding_and_load_data import embedding_and_load_data
+from predict_and_aggregate_models import predict_and_aggregate_models
+import numpy as np
+from omegaconf import OmegaConf
 
-"""
-The `infer` function loads trained models and performs inference on a new dataset.
-
-1. Prepare the necessary directories and load the configuration parameters from the previously trained model.
-2. The test data, provided as a Zarr file, is read and specific subsets of the data (test and validation groups) are extracted.
-3. Preprocess the data into image patches (X_test).
-4. Generate embeddings for the test data and applies the trained models for regression predictions.
-5. Format the predictions for submission.
-"""
-
-# In the inference function, the trained model is loaded and used to make inferences on a
-# sample of data that matches the characteristics of the training test.
 def infer(
     data_file_path: str,  # Path to a test dataset (in Zarr format) to perform inference on.
     model_directory_path: str  # Path to save the trained model and results
 ):
+    return
     ### Prepare Directories ###
 
     # Extract the name of the dataset from the file path (without extension)
@@ -30,20 +20,18 @@ def infer(
     print(f"\n-- {name_data} INFERENCE ---------------------------------------------------------------\n")
     print(data_file_path)
 
-    # Previous Train Directory
-    dir_processed_dataset_train = os.path.join(model_directory_path, f"processed_dataset")
+    # Previous directory where models and results are stored
+    dir_models_and_results = os.path.join(model_directory_path, f"ST_pred_results")
     # Load training configuration parameters
-    config_path = os.path.join(dir_processed_dataset_train, "ST_pred_results", "config.json")
-    with open(config_path, 'r') as f:
-        args_dict = json.load(f)
-    args = SimpleNamespace(**args_dict)
+    config_path = os.path.join(dir_models_and_results, "config.yaml")
+    args = OmegaConf.load(config_path)
 
-    # Directory for processed test dataset
-    dir_processed_dataset_test = os.path.join(model_directory_path, f"processed_dataset_test")
+    # Directory for processed test dataset (temporary storage)
+    dir_processed_dataset_test = os.path.join("resources", f"processed_dataset_test")
     os.makedirs(dir_processed_dataset_test, exist_ok=True)
 
-    # Directory to store the test data embeddings
-    test_embed_dir = os.path.join(dir_processed_dataset_test, "ST_pred_results")
+    # Directory to store the test data embeddings (temporary storage)
+    test_embed_dir = os.path.join(dir_processed_dataset_test, "ST_data_emb")
     os.makedirs(test_embed_dir, exist_ok=True)
 
     # Set device to GPU if available, else use CPU!!
