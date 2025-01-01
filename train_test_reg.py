@@ -7,7 +7,7 @@ from MLPRegressor import MLPRegressor
 from compute_metrics import compute_metrics
 
 def train_test_reg(X_train, X_test, y_train, y_test,
-                   max_iter=300, random_state=0, genes=None, alpha=None, method='ridge'):
+                   max_iter=10, random_state=0, genes=None, alpha=None, method='ridge'):
     """ Train a regression model and evaluate its performance on test data """
 
     if method == 'ridge':

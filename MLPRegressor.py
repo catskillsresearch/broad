@@ -1,3 +1,4 @@
+import torch
 import torch.nn as nn
 
 class MLPRegressor(nn.Module):
@@ -13,6 +14,17 @@ class MLPRegressor(nn.Module):
             prev_dim = hidden_dim
         layers.append(nn.Linear(prev_dim, output_dim))
         self.model = nn.Sequential(*layers)
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     def forward(self, x):
         return self.model(x)
+
+    def predict(self, _X):
+        self.model.eval()
+        self.model.to(self.device)
+        X = torch.FloatTensor(_X)
+        X = X.to(self.device).float() 
+        with torch.no_grad():
+            preds_all = self.forward(X)
+        preds_all = preds_all.to("cpu").float().numpy()
+        return preds_all

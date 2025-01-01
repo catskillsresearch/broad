@@ -13,7 +13,6 @@ def read_assets_from_h5(h5_path, keys=None, skip_attrs=False, skip_assets=False)
     Returns:
         tuple: A dictionary of data assets and a dictionary of attributes.
     """
-
     assets = {}
     attrs = {}
     with h5py.File(h5_path, 'r') as f:

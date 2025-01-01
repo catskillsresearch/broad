@@ -20,6 +20,7 @@ def merge_results(input, output, config):
         'pearson_mean': round(kfold_results['pearson_mean'], 4),
         'pearson_std': round(kfold_results['pearson_std'], 4),
     }
-    
+    print("ENCODER PERFORMANCE IN TRAINING")
+    print(enc_perfs)
     with open(output.dataset_results, 'w') as f:
         json.dump(enc_perfs, f, sort_keys=True, indent=4)

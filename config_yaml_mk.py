@@ -6,6 +6,10 @@ def config_yaml_mk(
     data_directory_path: str,  # Path to the input data directory
     model_directory_path: str  # Path to save the trained model and results
 ):
+    config_path = 'resources/config.yaml' 
+    if os.path.exists(config_path):
+        return
+        
     # Encoder selection
     encoder_name = "densenet121.tv_in1k"
     encoder_weights_name = encoder_name
@@ -61,13 +65,13 @@ def config_yaml_mk(
         "weights_root": weights_root_fn,
         "weights_src": weights_src_fn,
         "list_ST_name_data": ["UC1_NI", "UC1_I", "UC6_NI", "UC6_I", "UC7_I", "UC9_I", "DC5"],
+        "name_data": 'unspecified',
         "patch_save_dir": os.path.join(dir_processed_dataset, "patches"),
         "adata_save_dir": os.path.join(dir_processed_dataset, "adata"),
         "splits_save_dir": os.path.join(dir_processed_dataset, "splits")
     }
 
+        
     conf = OmegaConf.create(args_dict)
-    config_path = 'resources/config.yaml'
-    if not os.path.exists(config_path):
-        OmegaConf.save(config=conf, f=config_path)
+    OmegaConf.save(config=conf, f=config_path)
     return conf
