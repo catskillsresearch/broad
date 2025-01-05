@@ -18,22 +18,20 @@ def infer(
                   targets=['infer'], config=dict_config, verbose=True)
         fn = model_directory_path + f"/{config.name_data}_predictions.csv"
     else:
-
         # rule preprocess_data:
-        input = OmegaConf.create({'data_file': data_file_path})
-        params = OmegaConf.create({'patch_save_dir': model_directory_path + "/processed_dataset_test/patches"})
+        patch_save_dir = model_directory_path + "/processed_dataset_test/patches"
         output = OmegaConf.create({'patches': model_directory_path + "/processed_dataset_test/patches/{name_data}.h5".format(name_data=config["name_data"])})
-        if not os.path.exists(output.patches):
-            os.makedirs(params.patch_save_dir, exist_ok=True)
+        if True or not os.path.exists(output.patches):
+            os.makedirs(patch_save_dir, exist_ok=True)
             from preprocess_data import preprocess_data
-            preprocess_data(input, output, params, config)
+            preprocess_data(data_file_path, patch_save_dir, config)
 
         # rule generate_embeddings_eval:
         input = OmegaConf.create({'patches': model_directory_path + "/processed_dataset_test/patches/{name_data}.h5".format(name_data=config["name_data"]),
                                   'weights_file': config["weights_root"]})
         params = OmegaConf.create({'output_dir': model_directory_path + "/processed_dataset_test/ST_data_emb"})
         output = OmegaConf.create({'embeddings': model_directory_path + "/processed_dataset_test/ST_data_emb/{name_data}.h5".format(name_data=config["name_data"])})
-        if not os.path.exists(output.embeddings):
+        if True or not os.path.exists(output.embeddings):
             os.makedirs(params.output_dir, exist_ok=True)
             from generate_embeddings_eval import generate_embeddings_eval
             generate_embeddings_eval(input, output, config)
@@ -42,9 +40,9 @@ def infer(
         predictions_fn = f'{model_directory_path}/{config.name_data}_predictions.csv'
         embeddings_fn = f'{model_directory_path}/processed_dataset_test/ST_data_emb/{config.name_data}.h5'
         print("predictions_fn", predictions_fn)
-        if not os.path.exists(predictions_fn):
+        if True or not os.path.exists(predictions_fn):
             from make_predictions import make_predictions
-            make_predictions(data_file_path, model_directory_path, predictions_fn, embeddings_fn)
+            make_predictions(data_file_path, model_directory_path, predictions_fn, embeddings_fn, config.name_data)
 
     print("INFER reading", predictions_fn)
     import pandas as pd
@@ -52,4 +50,4 @@ def infer(
     return prediction
 
 if __name__=="__main__":
-    infer('data/DC1.zarr', 'resources')
+    infer('data/UC1_I.zarr', 'resources')
