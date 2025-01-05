@@ -1,2 +1,9 @@
 model.resnet50
 resources
+.crunchdao
+.ipynb_checkpoints
+__pycache__
+best_model.pth
+data
+image_crop
+broad
