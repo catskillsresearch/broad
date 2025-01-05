@@ -1,10 +1,13 @@
-python3 -m venv broad
+sudo apt update
+sudo add-apt-repository ppa:deadsnakes/ppa
+sudo apt update
+sudo apt install python3.10
+sudo apt install python3.10-venv python3.10-dev python3.10-distutils python3.10-gdbm python3.10-tk python3.10-lib2to3
+python3.10 -m venv broad
 . broad/bin/activate
-python -m ipykernel install --user --name=broad
-pip install jupyterlab
-pip install jupyter_nbextensions_configurator
-pip install ipykernel
-pip install numpy==2.0.2
+pip install --upgrade pip
+pip install --upgrade crunch-cli
+pip install snakemake==7.32.4
 pip install pandas
 pip install matplotlib
 pip install graphviz
@@ -12,15 +15,21 @@ pip install sphinx
 pip install sphinxcontrib-bibtex
 pip install sphinxcontrib-fulltoc
 pip install pybtex-apa-styl
-pip install --upgrade crunch-cli
-crunch setup --notebook --size default broad-1 catskills-autoimmune-challenge-part-1-model-1 --token foobar
 pip install spatialdata
-pip install monai
-pip install fastai
+pip install torch
 pip install torchvision
 pip install cudamps
 pip install timm
+pip install scipy seaborn scikit-learn opencv-python scanpy spatialdata zarr ome-zarr timm omegaconf
 
 # fix problem with "from tqdm.auto import tqdm"
+pip install ipykernel
+python -m ipykernel install --user --name=broad
 pip install --upgrade jupyter ipywidgets
-pip install numpy pandas torch scipy openslide-python pydantic pytorch-lightning dask distributed matplotlib seaborn scikit-learn opencv-python scanpy spatialdata zarr ome-zarr timm
+
+
+pip install --upgrade crunch-cli
+# crunch setup --size default broad-1 catskills-broad1-densenet-mlp --token HDYbSi9E7rGxXKLbJxn4RdguXXz5BwlzeHW5JMHDbltwygR5kbdwddlRG2ICQtct
+pip install jupyterlab
+pip install jupyter_nbextensions_configurator
+pip install ipykernel
