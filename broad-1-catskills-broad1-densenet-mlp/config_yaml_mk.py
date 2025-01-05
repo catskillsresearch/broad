@@ -1,0 +1,81 @@
+import os
+import shutil
+from omegaconf import OmegaConf
+
+def config_yaml_mk(
+    data_directory_path: str,  # Path to the input data directory
+    model_directory_path: str  # Path to save the trained model and results
+):
+    config_path = f'resources/config.yaml' 
+    if os.path.exists(config_path):
+        return
+        
+    # Encoder selection
+    #encoder_name = "densenet121.tv_in1k"
+    #encoder_weights_name = encoder_name
+
+    # Encoder selection
+    encoder_name = "vit_base_patch16_224.augreg2_in21k_ft_in1k"
+    encoder_weights_name = encoder_name
+    
+    weights_root_fn = os.path.join(model_directory_path, f"{encoder_weights_name}.pytorch_model.bin")
+    weights_src_fn = os.path.join('models', f"{encoder_weights_name}.pytorch_model.bin")
+    
+    print("\n-- TRAINING ---------------------------------------------------------------\n")
+
+    # Directory to store the processed train dataset 
+    dir_processed_dataset = os.path.join("resources", "processed_dataset")
+
+    # Directory to store models and results
+    dir_models_and_results = os.path.join(model_directory_path, "ST_pred_results")
+
+    """
+    list_ST_name_data: list
+        List of spatial transcriptomics data names.
+    data_directory_path: str
+        Path to the directory containing the input data in `.zarr` format.
+    dir_processed_dataset: str
+        Path to the directory where processed datasets and outputs will be saved.
+    size_subset: int, optional
+        ST data sample size. If None, no sampling.
+    target_patch_size: int, optional
+        Target size of image patches to extract.
+    vis_width: int, optional
+        Width of the visualization output for spatial and image patches.
+    show_extracted_images: bool
+    """
+                                         
+    # Training parameters
+    args_dict = {
+        "encoder": encoder_name,
+        "encoder_weights": encoder_weights_name,
+        "method": "mlp",
+        "data_directory_path": data_directory_path,
+        "size_subset": 10000,
+        "target_patch_size": 32,
+        "show_extracted_images": False,
+        "vis_width": 1000,
+        "seed": 1,
+        "overwrite": True,
+        "dir_dataset": dir_processed_dataset,
+        "embed_dataroot": os.path.join(dir_processed_dataset, "ST_data_emb"),
+        "results_dir": dir_models_and_results,
+        "n_fold": 2,
+        "batch_size": 128,
+        "num_workers": 0,
+        "gene_list": "var_genes.json",
+        "alpha": None,
+        "normalize": False,
+        "weights_root": weights_root_fn,
+        "weights_src": weights_src_fn,
+        "list_ST_name_data": ["UC1_NI", "UC1_I", "UC6_NI", "UC6_I", "UC7_I", "UC9_I", "DC5"],
+        "name_data": 'unspecified',
+        "patch_save_dir": os.path.join(dir_processed_dataset, "patches"),
+        "adata_save_dir": os.path.join(dir_processed_dataset, "adata"),
+        "splits_save_dir": os.path.join(dir_processed_dataset, "splits")
+    }
+
+        
+    conf = OmegaConf.create(args_dict)
+    OmegaConf.save(config=conf, f=config_path)
+    return conf
