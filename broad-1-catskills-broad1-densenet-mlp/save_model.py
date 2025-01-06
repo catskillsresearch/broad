@@ -1,6 +1,9 @@
 import os, joblib, torch
 
 def save_model(reg, save_dir, method):
+
+    os.makedirs(save_dir, exist_ok = True)
+
     """Save the model based on its type"""
     model_path = os.path.join(save_dir, f'model_{method}.pkl')
     

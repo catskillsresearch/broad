@@ -19,25 +19,24 @@ def create_cross_validation_splits(config):
     config['n_fold'] : int, optional
         Number of folds for cross-validation (leave-one-out cv). If None, defaults to number of ST files.
     """
-    # List all files in the patches directory (these represent individual samples)
-    patch_files = os.listdir(config['patch_save_dir'])
     # Prepare a list to store information about the samples (patches and gene expression data path)
     all_ST = []
     # Extra paths by iterating over patch files
-    for patch_file in patch_files:
+    for patch_file in config.patch_files:
         if patch_file.endswith('.h5'):
             # Extract sample ID from patch file name
-            sample_id = patch_file.split('.')[0]
+            sample_id = patch_file.split('.')[0].split('/')[-1]
             # Corresponding gene expression data file (should be in 'adata' directory)
-            expr_file = os.path.join("adata", f"{sample_id}.h5ad")
+            expr_file = f"{config.adata_save_dir}/{sample_id}.h5ad"
             all_ST.append({
                 "sample_id": sample_id,
-                "patches_path": os.path.join("patches", patch_file),
+                "patches_path": patch_file,
                 "expr_path": expr_file
             })
 
     df_all_ST = pd.DataFrame(all_ST)
-
+    print("all_ST[0]", all_ST[0])
+    
     # If config['n_fold'] is not specified, default to using the number of available samples
     if config['n_fold'] is None:
         config['n_fold'] = len(df_all_ST)

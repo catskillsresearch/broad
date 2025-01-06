@@ -8,7 +8,7 @@ def config_yaml_mk(
 ):
     config_path = f'resources/config.yaml' 
     if os.path.exists(config_path):
-        return
+        OmegaConf.load(config_path)
         
     # Encoder selection
     #encoder_name = "densenet121.tv_in1k"
@@ -74,8 +74,13 @@ def config_yaml_mk(
         "adata_save_dir": os.path.join(dir_processed_dataset, "adata"),
         "splits_save_dir": os.path.join(dir_processed_dataset, "splits")
     }
-
-        
+    for key in args_dict:
+        if key.endswith('_dir'):
+            fn = args_dict[key]
+            if not os.path.exists(fn):
+                os.makedirs(fn, exist_ok = True)
+                print('created', fn)
+                
     conf = OmegaConf.create(args_dict)
     OmegaConf.save(config=conf, f=config_path)
     return conf
