@@ -21,8 +21,6 @@ def config_yaml_mk(
     weights_root_fn = os.path.join(model_directory_path, f"{encoder_weights_name}.pytorch_model.bin")
     weights_src_fn = os.path.join('models', f"{encoder_weights_name}.pytorch_model.bin")
     
-    print("\n-- TRAINING ---------------------------------------------------------------\n")
-
     # Directory to store the processed train dataset 
     dir_processed_dataset = os.path.join("resources", "processed_dataset")
 
@@ -84,5 +82,18 @@ def config_yaml_mk(
     config = OmegaConf.create(args_dict)
     config.patch_files = [os.path.join(config.dir_dataset, "patches", f"{name_data}.h5") for name_data in config.list_ST_name_data]
     config.adata_files = [os.path.join(config.dir_dataset, "adata", f"{name_data}.h5ad") for name_data in config.list_ST_name_data]
+
+    config.split_results = []
+    for fold in range(config.n_fold):
+        fold_dir = f"{config.results_dir}/split{fold}"
+        os.makedirs(fold_dir, exist_ok=True)
+        config.split_results.append(f'{fold_dir}/results.json')
+
+    config.kfold_results = os.path.join(config.results_dir, "results_kfold.json")
+    config.dataset_results = os.path.join(config.results_dir, "dataset_results.json")
+
     OmegaConf.save(config=config, f=config_path)
     return config
+
+if __name__=="__main__":
+    config_yaml_mk('data', 'resources')

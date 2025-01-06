@@ -174,8 +174,6 @@ class Train(luigi.WrapperTask):
 
 def train(data_directory_path: str,     # Path to the input data directory
           model_directory_path: str):   # Path to save the trained model and results
-    luigi.build([ProcessSplit(config_path='resources/config.yaml', fold=0)], local_scheduler=True)
-    return
     luigi.build([CreateConfigFile(data_directory_path='data', model_directory_path='resources')], local_scheduler=True)
     luigi.build([Train()], local_scheduler=True)
 
