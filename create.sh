@@ -25,11 +25,9 @@ pip install scipy seaborn scikit-learn opencv-python scanpy spatialdata zarr ome
 # fix problem with "from tqdm.auto import tqdm"
 pip install ipykernel
 python -m ipykernel install --user --name=broad
-pip install --upgrade jupyter ipywidgets
-
-
-pip install --upgrade crunch-cli
-# crunch setup --size default broad-1 catskills-broad1-densenet-mlp --token HDYbSi9E7rGxXKLbJxn4RdguXXz5BwlzeHW5JMHDbltwygR5kbdwddlRG2ICQtct
-pip install jupyterlab
+pip install --upgrde jupyter ipywidgets
 pip install jupyter_nbextensions_configurator
-pip install ipykernel
+pip install jupyterlab
+pip install graphcat
+pip install pygraphviz
+

@@ -81,6 +81,8 @@ def config_yaml_mk(
                 os.makedirs(fn, exist_ok = True)
                 print('created', fn)
                 
-    conf = OmegaConf.create(args_dict)
-    OmegaConf.save(config=conf, f=config_path)
-    return conf
+    config = OmegaConf.create(args_dict)
+    config.patch_files = [os.path.join(config.dir_dataset, "patches", f"{name_data}.h5") for name_data in config.list_ST_name_data]
+    config.adata_files = [os.path.join(config.dir_dataset, "adata", f"{name_data}.h5ad") for name_data in config.list_ST_name_data]
+    OmegaConf.save(config=config, f=config_path)
+    return config
