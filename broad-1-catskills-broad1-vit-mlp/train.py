@@ -175,7 +175,13 @@ class Train(luigi.WrapperTask):
 def train(data_directory_path: str,     # Path to the input data directory
           model_directory_path: str):   # Path to save the trained model and results
     luigi.build([CreateConfigFile(data_directory_path='data', model_directory_path='resources')], local_scheduler=True)
-    luigi.build([Train()], local_scheduler=True)
+    root_task = Train()
+
+    if 0:
+        from visualize_task_graph import generate_mermaid_rules
+        generate_mermaid_rules(root_task, 'infer.mmd')
+
+    luigi.build([root_task], local_scheduler=True)
 
 if __name__ == "__main__":
     train('data', 'resources')
