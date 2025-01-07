@@ -6,7 +6,8 @@ def config_yaml_mk(
     data_directory_path: str,  # Path to the input data directory
     model_directory_path: str  # Path to save the trained model and results
 ):
-    config_path = f'resources/config.yaml' 
+    config_path = os.path.join(model_directory_path, "config.yaml")
+
     if os.path.exists(config_path):
         OmegaConf.load(config_path)
         
@@ -19,10 +20,9 @@ def config_yaml_mk(
     encoder_weights_name = encoder_name
     
     weights_root_fn = os.path.join(model_directory_path, f"{encoder_weights_name}.pytorch_model.bin")
-    weights_src_fn = os.path.join('models', f"{encoder_weights_name}.pytorch_model.bin")
     
     # Directory to store the processed train dataset 
-    dir_processed_dataset = os.path.join("resources", "processed_dataset")
+    dir_processed_dataset = os.path.join(model_directory_path, "processed_dataset")
 
     # Directory to store models and results
     dir_models_and_results = os.path.join(model_directory_path, "ST_pred_results")
@@ -65,7 +65,6 @@ def config_yaml_mk(
         "alpha": None,
         "normalize": False,
         "weights_root": weights_root_fn,
-        "weights_src": weights_src_fn,
         "list_ST_name_data": ["UC1_NI", "UC1_I", "UC6_NI", "UC6_I", "UC7_I", "UC9_I", "DC5"],
         "name_data": 'unspecified',
         "patch_save_dir": os.path.join(dir_processed_dataset, "patches"),
@@ -96,4 +95,4 @@ def config_yaml_mk(
     return config
 
 if __name__=="__main__":
-    config_yaml_mk('data', 'resources')
+    config_yaml_mk('/home/catskills/Desktop/broad/broad-1-catskills-broad1-vit-mlp/data', '/home/catskills/Desktop/broad/broad-1-catskills-broad1-vit-mlp/resources')

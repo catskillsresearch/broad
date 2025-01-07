@@ -19,16 +19,14 @@ class CreateConfigFile(luigi.Task):
         return luigi.LocalTarget(os.path.join(self.model_directory_path, "config.yaml"))
 
     def run(self):
-        config = config_yaml_mk(self.data_directory_path, self.model_directory_path)
-        os.makedirs(self.model_directory_path, exist_ok=True)
-        with self.output().open('w') as f:
-            config.save(f)
+        config_yaml_mk(self.data_directory_path, self.model_directory_path)
 
 class BaseTask(luigi.Task):
-    config_path = luigi.Parameter(default='resources/config.yaml')
+    model_directory_path = luigi.Parameter()
 
     def get_config(self):
-        return OmegaConf.load(self.config_path)
+        config_path = os.path.join(self.model_directory_path, "config.yaml")
+        return OmegaConf.load(config_path)
 
 class PreprocessSpatialTranscriptomics(BaseTask):
     name_data = luigi.Parameter()
@@ -43,7 +41,7 @@ class PreprocessSpatialTranscriptomics(BaseTask):
     def run(self):
         config = self.get_config()
         conf = OmegaConf.create(config)
-        conf.zarr_file = f"data/{self.name_data}.zarr"
+        conf.zarr_file = f"{conf.data_directory_path}/{self.name_data}.zarr"
         conf.viz_file = f'{conf.dir_dataset}/patches/{self.name_data}_viz.png' if conf.show_extracted_images else None
         conf.adata_dir = f'{conf.dir_dataset}/adata'
         conf.patches_dir = f'{conf.dir_dataset}/patches'
@@ -67,7 +65,7 @@ class CreateCrossValidationSplits(BaseTask):
     def requires(self):
         config = self.get_config()
         return {
-            'preprocess': [PreprocessSpatialTranscriptomics(name_data=name) for name in config.list_ST_name_data]
+            'preprocess': [PreprocessSpatialTranscriptomics(model_directory_path=self.model_directory_path, name_data=name) for name in config.list_ST_name_data]
         }
 
     def output(self):
@@ -81,23 +79,13 @@ class CreateCrossValidationSplits(BaseTask):
         config = self.get_config()
         create_cross_validation_splits(config)
 
-class CopyWeights(BaseTask):
-    def output(self):
-        config = self.get_config()
-        return luigi.LocalTarget(config.weights_root)
-
-    def run(self):
-        config = self.get_config()
-        shutil.copy(config.weights_src, config.weights_root)
-
 class GenerateEmbeddings(BaseTask):
     fold = luigi.IntParameter()
 
     def requires(self):
         return {
-            'gene_list': CreateGeneList(),
-            'cv_splits': CreateCrossValidationSplits(),
-            'weights': CopyWeights()
+            'gene_list': CreateGeneList(model_directory_path=self.model_directory_path),
+            'cv_splits': CreateCrossValidationSplits(model_directory_path=self.model_directory_path)
         }
 
     def output(self):
@@ -123,7 +111,7 @@ class ProcessSplit(BaseTask):
     fold = luigi.IntParameter()
 
     def requires(self):
-        return GenerateEmbeddings(fold=self.fold)
+        return GenerateEmbeddings(model_directory_path=self.model_directory_path, fold=self.fold)
 
     def output(self):
         config = self.get_config()
@@ -148,7 +136,7 @@ class MergeResults(BaseTask):
     def requires(self):
         config = self.get_config()
         return {
-            'splits': [ProcessSplit(fold=fold) for fold in range(config.n_fold)]
+            'splits': [ProcessSplit(model_directory_path=self.model_directory_path, fold=fold) for fold in range(config.n_fold)]
         }
 
     def output(self):
@@ -163,8 +151,10 @@ class MergeResults(BaseTask):
         merge_results(config)
 
 class Train(luigi.WrapperTask):
+    model_directory_path = luigi.Parameter()
+
     def requires(self):
-        return MergeResults()
+        return MergeResults(model_directory_path=self.model_directory_path)
 
     def output(self):
         return self.input()
@@ -174,8 +164,10 @@ class Train(luigi.WrapperTask):
 
 def train(data_directory_path: str,     # Path to the input data directory
           model_directory_path: str):   # Path to save the trained model and results
-    luigi.build([CreateConfigFile(data_directory_path='data', model_directory_path='resources')], local_scheduler=True)
-    root_task = Train()
+    luigi.build([CreateConfigFile(data_directory_path=data_directory_path,
+                                  model_directory_path=model_directory_path)],
+                local_scheduler=True)
+    root_task = Train(model_directory_path=model_directory_path)
 
     if 0:
         from visualize_task_graph import generate_mermaid_rules
@@ -184,4 +176,5 @@ def train(data_directory_path: str,     # Path to the input data directory
     luigi.build([root_task], local_scheduler=True)
 
 if __name__ == "__main__":
-    train('data', 'resources')
+    train('/home/catskills/Desktop/broad/broad-1-catskills-broad1-vit-mlp/data', '/home/catskills/Desktop/broad/broad-1-catskills-broad1-vit-mlp/resources')
+

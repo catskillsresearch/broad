@@ -66,24 +66,10 @@ class MakePredictions(luigi.Task):
         from make_predictions import make_predictions
         make_predictions(self.data_file_path, self.model_directory_path, predictions_fn, embeddings_fn, config.name_data)
 
-class Infer(luigi.Task):
-    data_file_path = luigi.Parameter()
-    model_directory_path = luigi.Parameter()
-    
-    def requires(self):
-        return MakePredictions(data_file_path=self.data_file_path, model_directory_path=self.model_directory_path)
-    
-    def output(self):
-        return luigi.LocalTarget(self.input().path)
-    
-    def run(self):
-        prediction = pd.read_csv(self.input().path)
-        return prediction
-
 def infer(
     data_file_path: str,  # Path to a test dataset (in Zarr format) to perform inference on.
     model_directory_path: str):  # Path to save the trained model and results
-    root_task = Infer(data_file_path=data_file_path, model_directory_path=model_directory_path)
+    root_task = MakePredictions(data_file_path=data_file_path, model_directory_path=model_directory_path)
 
     if 0:
         from visualize_task_graph import generate_mermaid_rules
