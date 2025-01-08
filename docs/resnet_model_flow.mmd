@@ -1,0 +1,26 @@
+---
+title: Broad 1 Resnet50 Base Model
+---
+graph TD
+    gene_names --> data/UC1_NI.zarr 
+    test_cell_ids --> data/UC1_NI.zarr
+    ccxy["cell_centroids(X,Y)"] --> data/UC1_NI.zarr
+    data/UC1_NI.zarr --> l1p["log1p normed gene expressions"]
+    data/UC1_NI.zarr --> ccp["cell centroid 32x32x3 patches"]
+    %% ccp --> resources/processed_dataset/patches/UC1_NI.h5
+    %% l1p --> resources/processed_dataset/adata/UC1_NI.h5ad
+    ccp --> X_train
+    l1p --> Y_train
+    resnet50.tv_in1k/pytorch_model.bin --> Encoder
+    X_train --> Encoder --> F_train
+    X_test --> Encoder --> F_test
+    Y_train --> fit_Ridge
+    F_train --> fit_Ridge
+    fit_Ridge --> model.pkl
+    ccp --> X_test
+    l1p --> Y_test
+    model.pkl --> Ridge
+    F_test --> Ridge 
+    Ridge --> Yhat_test
+    Y_test --> pearsonR["Pearson Score"]
+    Yhat_test --> pearsonR

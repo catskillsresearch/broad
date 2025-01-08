@@ -1,0 +1,30 @@
+graph TD
+    MergeResults_resources_782ade81d0[MergeResults]
+    ProcessSplit_0_resources_f159ffbbe4 --> MergeResults_resources_782ade81d0
+    ProcessSplit_0_resources_f159ffbbe4[ProcessSplit]
+    GenerateEmbeddings_0_resources_f159ffbbe4 --> ProcessSplit_0_resources_f159ffbbe4
+    GenerateEmbeddings_0_resources_f159ffbbe4[GenerateEmbeddings]
+    CreateGeneList_resources_782ade81d0 --> GenerateEmbeddings_0_resources_f159ffbbe4
+    CreateGeneList_resources_782ade81d0[CreateGeneList]
+    CreateCrossValidationSplits_resources_782ade81d0 --> GenerateEmbeddings_0_resources_f159ffbbe4
+    CreateCrossValidationSplits_resources_782ade81d0[CreateCrossValidationSplits]
+    PreprocessSpatialTranscriptomics_resources_UC1_NI_df5de6ad38 --> CreateCrossValidationSplits_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC1_NI_df5de6ad38[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC1_I_7c32b6a34a --> CreateCrossValidationSplits_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC1_I_7c32b6a34a[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC6_NI_bb1a623a1b --> CreateCrossValidationSplits_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC6_NI_bb1a623a1b[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC6_I_e68cbc9cc4 --> CreateCrossValidationSplits_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC6_I_e68cbc9cc4[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC7_I_b0101f7f52 --> CreateCrossValidationSplits_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC7_I_b0101f7f52[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC9_I_94f2038798 --> CreateCrossValidationSplits_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC9_I_94f2038798[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_DC5_5af576daf9 --> CreateCrossValidationSplits_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_DC5_5af576daf9[PreprocessSpatialTranscriptomics]
+    ProcessSplit_1_resources_5c0c731161 --> MergeResults_resources_782ade81d0
+    ProcessSplit_1_resources_5c0c731161[ProcessSplit]
+    GenerateEmbeddings_1_resources_5c0c731161 --> ProcessSplit_1_resources_5c0c731161
+    GenerateEmbeddings_1_resources_5c0c731161[GenerateEmbeddings]
+    CreateGeneList_resources_782ade81d0 --> GenerateEmbeddings_1_resources_5c0c731161
+    CreateCrossValidationSplits_resources_782ade81d0 --> GenerateEmbeddings_1_resources_5c0c731161
