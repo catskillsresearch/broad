@@ -2,6 +2,7 @@ import luigi, os
 from omegaconf import OmegaConf
 from BaseTask import BaseTask
 from create_train_test_split import create_train_test_split
+from CombineH5Files import CombineH5Files
 
 class CreateTrainTestFiles(BaseTask):
     def requires(self):
