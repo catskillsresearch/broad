@@ -2,35 +2,31 @@ import luigi, os
 from omegaconf import OmegaConf
 from BaseTask import BaseTask
 from CreateGeneList import CreateGeneList
-from CreateTrainTestSplit import CreateTrainTestSplit
+from CreateTrainTestFiles import CreateTrainTestFiles
 from generate_embeddings import generate_embeddings
 
 class GenerateEmbeddings(BaseTask):
-    fold = luigi.IntParameter()
+    trainTest = luigi.Parameter()
 
     def requires(self):
         return {
             'gene_list': CreateGeneList(model_directory_path=self.model_directory_path),
-            'cv_splits': CreateTrainTestSplit(model_directory_path=self.model_directory_path)
+            'h5_file': CreateTrainTestFiles(model_directory_path=self.model_directory_path)
         }
 
     def output(self):
         config = self.get_config()
-        return {
-            'train': luigi.LocalTarget(f"{config.embed_dataroot}/train_{self.fold}"),
-            'test': luigi.LocalTarget(f"{config.embed_dataroot}/test_{self.fold}")
-        }
-
+        is_train = self.trainTest == 'train'
+        fn = config.all_h5_balanced_train_embed_fn if is_train else config.all_h5_balanced_test_embed_fn
+        return luigi.LocalTarget(fn)
+ 
     def run(self):
         config = self.get_config()
-        conf = OmegaConf.create(config)
-        conf.fold = self.fold
-        conf.weights = conf.weights_root
-        conf.train_split = f"{conf.splits_save_dir}/train_{self.fold}.csv"
-        conf.test_split = f"{conf.splits_save_dir}/test_{self.fold}.csv"
-        conf.train_embeddings = self.output()['train'].path
-        conf.test_embeddings = self.output()['test'].path
-        conf.gene_list = f"{config.dir_dataset}/var_genes.json"
-        generate_embeddings(conf)
+        is_train = self.trainTest == 'train'
+        h5_file = self.input()['h5_file']['train_h5' if is_train else 'test_h5'].path
+        embed_file = self.output().path
+        generate_embeddings(config, h5_file, embed_file)
 
-
+if __name__=="__main__":
+    luigi.build([GenerateEmbeddings(model_directory_path='resources', trainTest=x)
+                for x in ['train', 'test']], local_scheduler=True)

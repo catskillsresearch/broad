@@ -10,11 +10,10 @@ class CreateTrainTestFiles(BaseTask):
 
     def output(self):
         config = self.get_config()
-        return [luigi.LocalTarget(fn) for fn in 
-                [config.all_h5_balanced_train_fn,
-                 config.all_h5_balanced_test_fn,
-                 config.all_h5ad_balanced_train_fn,
-                 config.all_h5ad_balanced_test_fn]]
+        return {'train_h5': luigi.LocalTarget(config.all_h5_balanced_train_fn),
+                'test_h5': luigi.LocalTarget(config.all_h5_balanced_test_fn),
+                'train_h5ad': luigi.LocalTarget(config.all_h5ad_balanced_train_fn,),
+                'test_h5ad': luigi.LocalTarget(config.all_h5ad_balanced_test_fn)}
 
     def run(self):
         config = self.get_config()

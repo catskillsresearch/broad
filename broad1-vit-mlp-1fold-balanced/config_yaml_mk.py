@@ -66,7 +66,6 @@ def config_yaml_mk(
         "n_fold": 2,
         "batch_size": 128,
         "num_workers": 0,
-        "gene_list": "var_genes.json",
         "alpha": None,
         "normalize": False,
         "weights_root": weights_root_fn,
@@ -102,6 +101,9 @@ def config_yaml_mk(
     config.all_h5_balanced_train_fn = f'{config.model_directory_path}/all_balanced_train.h5'
     config.all_h5ad_balanced_test_fn = f'{config.model_directory_path}/all_balanced_test.h5ad'
     config.all_h5_balanced_test_fn = f'{config.model_directory_path}/all_balanced_test.h5'
+    config.all_h5_balanced_train_embed_fn = f'{config.model_directory_path}/all_balanced_train_embed.h5'
+    config.all_h5_balanced_test_embed_fn = f'{config.model_directory_path}/all_balanced_test_embed.h5'
+    config.gene_list = f"{config.dir_dataset}/var_genes.json"
     
     OmegaConf.save(config=config, f=config_path)
     return config
