@@ -6,8 +6,9 @@ from post_collate_fn import post_collate_fn
 from save_hdf5 import save_hdf5
 import numpy as np
 from glob import glob
+from tqdm import tqdm
 
-def generate_embeddings(config, tile_h5_path, embed_path):
+def generate_embeddings(config, tile_h5_path, embed_path, label):
     print("BEGIN generate_embeddings")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     encoder = inf_encoder_factory(config.encoder)(config.weights_root)
@@ -20,7 +21,7 @@ def generate_embeddings(config, tile_h5_path, embed_path):
         shuffle=False,
         num_workers=config.num_workers
     )
-    for batch_idx, batch in enumerate(tile_dataloader):
+    for batch_idx, batch in tqdm(enumerate(tile_dataloader), desc=label):
         batch = post_collate_fn(batch)
         imgs = batch['imgs'].to(device).float()
         with torch.inference_mode():

@@ -25,7 +25,7 @@ class GenerateEmbeddings(BaseTask):
         is_train = self.trainTest == 'train'
         h5_file = self.input()['h5_file']['train_h5' if is_train else 'test_h5'].path
         embed_file = self.output().path
-        generate_embeddings(config, h5_file, embed_file)
+        generate_embeddings(config, h5_file, embed_file, self.trainTest)
 
 if __name__=="__main__":
     luigi.build([GenerateEmbeddings(model_directory_path='resources', trainTest=x)
