@@ -41,9 +41,15 @@ def config_yaml_mk(
         Width of the visualization output for spatial and image patches.
     show_extracted_images: bool
     """
-                                         
+
+    from glob import glob
+    fns = glob('data/*.zarr')
+    st_names = [x.split('/')[1].split('.')[0] for x in fns if 'DC1' not in x]
+    
     # Training parameters
     args_dict = {
+        'data_directory_path': data_directory_path,
+        'model_directory_path': model_directory_path,     
         "encoder": encoder_name,
         "encoder_weights": encoder_weights_name,
         "method": "mlp",
@@ -64,7 +70,7 @@ def config_yaml_mk(
         "alpha": None,
         "normalize": False,
         "weights_root": weights_root_fn,
-        "list_ST_name_data": ["UC1_NI", "UC1_I", "UC6_NI", "UC6_I", "UC7_I", "UC9_I", "DC5"],
+        "list_ST_name_data": st_names,
         "name_data": 'unspecified',
         "patch_save_dir": os.path.join(dir_processed_dataset, "patches"),
         "adata_save_dir": os.path.join(dir_processed_dataset, "adata"),
@@ -90,8 +96,15 @@ def config_yaml_mk(
     config.kfold_results = os.path.join(config.results_dir, "results_kfold.json")
     config.dataset_results = os.path.join(config.results_dir, "dataset_results.json")
 
+    config.all_h5ad_fn = f'{config.model_directory_path}/all.h5ad'
+    config.all_h5_fn = f'{config.model_directory_path}/all.h5'
+    config.all_h5ad_balanced_train_fn = f'{config.model_directory_path}/all_balanced_train.h5ad'
+    config.all_h5_balanced_train_fn = f'{config.model_directory_path}/all_balanced_train.h5'
+    config.all_h5ad_balanced_test_fn = f'{config.model_directory_path}/all_balanced_test.h5ad'
+    config.all_h5_balanced_test_fn = f'{config.model_directory_path}/all_balanced_test.h5'
+    
     OmegaConf.save(config=config, f=config_path)
     return config
 
 if __name__=="__main__":
-    config_yaml_mk('/home/catskills/Desktop/broad/broad-1-catskills-broad1-vit-mlp/data', '/home/catskills/Desktop/broad/broad-1-catskills-broad1-vit-mlp/resources')
+    config_yaml_mk('/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/data', '/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/resources')

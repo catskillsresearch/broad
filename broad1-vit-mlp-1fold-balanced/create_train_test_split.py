@@ -2,7 +2,7 @@ import os
 import pandas as pd
 from pprint import pprint
 
-def create_cross_validation_splits(config):
+def create_train_test_split(config):
     """
     Creates cross-validation splits (leave-one-out cv) for spatial transcriptomics data by splitting
     samples into training and testing sets and saving them as CSV files.

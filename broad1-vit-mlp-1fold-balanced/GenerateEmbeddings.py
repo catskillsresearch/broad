@@ -2,7 +2,7 @@ import luigi, os
 from omegaconf import OmegaConf
 from BaseTask import BaseTask
 from CreateGeneList import CreateGeneList
-from CreateCrossValidationSplits import CreateCrossValidationSplits
+from CreateTrainTestSplit import CreateTrainTestSplit
 from generate_embeddings import generate_embeddings
 
 class GenerateEmbeddings(BaseTask):
@@ -11,7 +11,7 @@ class GenerateEmbeddings(BaseTask):
     def requires(self):
         return {
             'gene_list': CreateGeneList(model_directory_path=self.model_directory_path),
-            'cv_splits': CreateCrossValidationSplits(model_directory_path=self.model_directory_path)
+            'cv_splits': CreateTrainTestSplit(model_directory_path=self.model_directory_path)
         }
 
     def output(self):

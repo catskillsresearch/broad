@@ -1,10 +1,10 @@
 import luigi, os
 from omegaconf import OmegaConf
 from BaseTask import BaseTask
-from create_cross_validation_splits import create_cross_validation_splits
+from create_train_test_split import create_train_test_split
 from PreprocessSpatialTranscriptomics import PreprocessSpatialTranscriptomics
 
-class CreateCrossValidationSplits(BaseTask):
+class CreateTrainTestSplit(BaseTask):
     def requires(self):
         config = self.get_config()
         return {
@@ -20,4 +20,4 @@ class CreateCrossValidationSplits(BaseTask):
 
     def run(self):
         config = self.get_config()
-        create_cross_validation_splits(config)
+        create_train_test_split(config)

@@ -30,4 +30,4 @@ pip install jupyter_nbextensions_configurator
 pip install jupyterlab
 pip install graphcat
 pip install pygraphviz
-
+pip install pickleshare
