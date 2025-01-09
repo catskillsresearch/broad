@@ -24,5 +24,5 @@ class TrainRegressor(BaseTask):
 if __name__=="__main__":
     tasks = [TrainRegressor(model_directory_path='resources')]
     from visualize_task_graph import generate_mermaid_rules
-    generate_mermaid_rules(tasks[0], 'genemb.mmd')
+    generate_mermaid_rules(tasks[0], 'trainreg.mmd')
     luigi.build(tasks, local_scheduler=True)
