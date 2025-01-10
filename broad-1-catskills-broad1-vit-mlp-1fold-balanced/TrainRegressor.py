@@ -8,7 +8,7 @@ from train_regressor import train_regressor
 class TrainRegressor(BaseTask):
 
     def requires(self):
-        return [GenerateEmbeddings(model_directory_path='resources', trainTest=x) for x in ['train', 'test']] + \
+        return [GenerateEmbeddings(model_directory_path=self.model_directory_path, trainTest=x) for x in ['train', 'test']] + \
                [CreateGeneList(model_directory_path=self.model_directory_path)]
 
     def output(self):
@@ -22,7 +22,7 @@ class TrainRegressor(BaseTask):
         train_regressor(conf)
 
 if __name__=="__main__":
-    tasks = [TrainRegressor(model_directory_path='resources')]
+    tasks = [TrainRegressor(model_directory_path='resources')] # test
     from visualize_task_graph import generate_mermaid_rules
     generate_mermaid_rules(tasks[0], 'trainreg.mmd')
     luigi.build(tasks, local_scheduler=True)

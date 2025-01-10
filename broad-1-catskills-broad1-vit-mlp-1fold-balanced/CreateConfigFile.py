@@ -13,6 +13,6 @@ class CreateConfigFile(luigi.Task):
 
 if __name__ == "__main__":
     cwd = os.getcwd()
-    (data_directory_path, model_directory_path) = (f'{cwd}/data', f'{cwd}/resources')
+    (data_directory_path, model_directory_path) = (f'{cwd}/data', f'{cwd}/resources')  # test
     luigi.build([CreateConfigFile(data_directory_path=data_directory_path,
                                   model_directory_path=model_directory_path)], local_scheduler=True)

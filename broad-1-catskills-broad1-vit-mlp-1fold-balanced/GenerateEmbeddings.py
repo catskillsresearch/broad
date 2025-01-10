@@ -28,7 +28,8 @@ class GenerateEmbeddings(BaseTask):
         generate_embeddings(config, h5_file, embed_file, self.trainTest)
 
 if __name__=="__main__":
-    tasks = [GenerateEmbeddings(model_directory_path='resources', trainTest=x) for x in ['train', 'test']]
+    dir = os.getcwd()
+    tasks = [GenerateEmbeddings(model_directory_path=f'{dir}/resources', trainTest=x) for x in ['train', 'test']]
     from visualize_task_graph import generate_mermaid_rules
     generate_mermaid_rules(tasks[0], 'genemb.mmd')
     luigi.build(tasks, local_scheduler=True)

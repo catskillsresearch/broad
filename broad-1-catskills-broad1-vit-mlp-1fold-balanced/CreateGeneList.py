@@ -16,5 +16,5 @@ class CreateGeneList(BaseTask):
 
 if __name__ == "__main__":
     cwd = os.getcwd()
-    model_directory_path = f'{cwd}/resources'
+    model_directory_path = f'{cwd}/resources'  # test
     luigi.build([CreateGeneList(model_directory_path=model_directory_path)], local_scheduler=True)

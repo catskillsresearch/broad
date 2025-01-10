@@ -8,7 +8,7 @@ class CombineH5Files(BaseTask):
 
     def requires(self):
         config = self.get_config()
-        return [PreprocessSpatialTranscriptomics(model_directory_path=config.model_directory_path, name_data=name) 
+        return [PreprocessSpatialTranscriptomics(model_directory_path=self.model_directory_path, name_data=name) 
                 for name in config.list_ST_name_data]
         
     def output(self):
@@ -20,4 +20,4 @@ class CombineH5Files(BaseTask):
         combine_h5_files(config)
 
 if __name__=="__main__":
-    luigi.build([CombineH5Files(model_directory_path='resources')], local_scheduler=True)
+    luigi.build([CombineH5Files(model_directory_path='resources')], local_scheduler=True) # test
