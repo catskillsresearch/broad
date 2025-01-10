@@ -40,8 +40,8 @@ def config_yaml_mk(
     """
 
     from glob import glob
-    fns = glob('data/*.zarr')
-    st_names = [x.split('/')[1].split('.')[0] for x in fns if 'DC1' not in x]
+    fns = glob(f'{data_directory_path}/*.zarr')
+    st_names = [os.path.basename(fn).split('.')[0] for fn in fns if 'DC1' not in fn]
     
     # Training parameters
     args_dict = {

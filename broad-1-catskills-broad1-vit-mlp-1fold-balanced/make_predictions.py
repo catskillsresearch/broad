@@ -31,9 +31,3 @@ if __name__=="__main__":
     from omegaconf import OmegaConf
     config = OmegaConf.load('resources/config.yaml')
     make_predictions ('data/DC1.zarr', 'resources', 'resources/DC1_predictions.csv', 'resources/processed_dataset_test/ST_data_emb/DC1.h5', 'DC1')
-    quit()
-    make_predictions('/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/data/UC1_I.zarr', 
-                     '/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/resources', 
-                     '/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/resources/UC1_I_predictions.csv',
-                     '/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/resources/processed_dataset_test/ST_data_emb/UC1_I.h5',
-                     'UC1_I')
