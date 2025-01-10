@@ -1,0 +1,22 @@
+graph TD
+    GenerateEmbeddings_resources_train_6ef843130d[GenerateEmbeddings]
+    CreateGeneList_resources_782ade81d0 --> GenerateEmbeddings_resources_train_6ef843130d
+    CreateGeneList_resources_782ade81d0[CreateGeneList]
+    CreateTrainTestFiles_resources_782ade81d0 --> GenerateEmbeddings_resources_train_6ef843130d
+    CreateTrainTestFiles_resources_782ade81d0[CreateTrainTestFiles]
+    CombineH5Files_resources_782ade81d0 --> CreateTrainTestFiles_resources_782ade81d0
+    CombineH5Files_resources_782ade81d0[CombineH5Files]
+    PreprocessSpatialTranscriptomics__home_catskills__UC1_NI_85d212821f --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics__home_catskills__UC1_NI_85d212821f[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics__home_catskills__UC9_I_b527c4b667 --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics__home_catskills__UC9_I_b527c4b667[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics__home_catskills__UC6_I_d53002bae4 --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics__home_catskills__UC6_I_d53002bae4[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics__home_catskills__DC5_576a268333 --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics__home_catskills__DC5_576a268333[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics__home_catskills__UC7_I_52007f0d48 --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics__home_catskills__UC7_I_52007f0d48[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics__home_catskills__UC1_I_d6ba127a9f --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics__home_catskills__UC1_I_d6ba127a9f[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics__home_catskills__UC6_NI_8961effdab --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics__home_catskills__UC6_NI_8961effdab[PreprocessSpatialTranscriptomics]
