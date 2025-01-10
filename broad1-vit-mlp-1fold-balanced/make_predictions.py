@@ -25,3 +25,8 @@ def make_predictions(data_file, model_directory_path, predictions_file, embeddin
     print("pred_ids", pcell_ids[0:10])
     print('SAVING average predictions to', predictions_file)
     prediction.to_csv(predictions_file, index=False)
+
+if __name__=="__main__":
+    from omegaconf import OmegaConf
+    config = OmegaConf.load('resources/config.yaml')
+    make_predictions(config)

@@ -9,7 +9,6 @@ from glob import glob
 from tqdm import tqdm
 
 def generate_embeddings(config, tile_h5_path, embed_path, label):
-    print("BEGIN generate_embeddings")
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     encoder = inf_encoder_factory(config.encoder)(config.weights_root)
     encoder.eval()
@@ -35,3 +34,9 @@ def generate_embeddings(config, tile_h5_path, embed_path, label):
         asset_dict = {'embeddings': embeddings.cpu().numpy()}
         asset_dict.update({key: np.array(val) for key, val in batch.items() if key != 'imgs'})
         save_hdf5(embed_path, asset_dict=asset_dict, mode=mode)
+
+
+if __name__=="__main__":
+    from omegaconf import OmegaConf
+    config = OmegaConf.load('resources/config.yaml')
+    train_regressor(config)

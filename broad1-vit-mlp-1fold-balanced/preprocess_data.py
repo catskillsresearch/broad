@@ -7,6 +7,7 @@ from read_assets_from_h5 import read_assets_from_h5
 import matplotlib.pyplot as plt
 
 def preprocess_data(data_file_path, patch_save_dir, config):
+
     sdata = sd.read_zarr(data_file_path)
     
     # Extract cell IDs and gene names
@@ -35,10 +36,10 @@ def preprocess_data(data_file_path, patch_save_dir, config):
     print("Visualization")
     if config.show_extracted_images:
         print("Extracted Images (high time and memory consumption...)")
-        patcher.save_visualization(os.path.join(patch_save_dir, config.name_data + '_viz.png'), vis_width=config.vis_width)) # SAVE
+        patcher.save_visualization(os.path.join(patch_save_dir, config.name_data + '_viz.png'), vis_width=config.vis_width) # SAVE
 
         print("Spatial coordinates")
-        patcher.view_coord_points(vis_width=config.vis_width))
+        patcher.view_coord_points(vis_width=config.vis_width)
     
         # Display some example images from the created dataset
         print("Examples from the created .h5 dataset")
@@ -51,3 +52,11 @@ def preprocess_data(data_file_path, patch_save_dir, config):
         for ax in axes:
             ax.axis('off')
         plt.show()
+
+
+if __name__=="__main__":
+    from omegaconf import OmegaConf
+    config = OmegaConf.load('resources/config.yaml')
+    data_file_path = '/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/data/UC1_I.zarr'
+    patch_save_dir = '/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/resources/processed_dataset_test/patches'
+    preprocess_data(data_file_path, patch_save_dir, config)
