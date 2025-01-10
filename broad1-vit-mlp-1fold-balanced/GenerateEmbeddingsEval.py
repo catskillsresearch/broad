@@ -6,9 +6,10 @@ from PreprocessData import PreprocessData
 class GenerateEmbeddingsEval(luigi.Task):
     data_file_path = luigi.Parameter()
     model_directory_path = luigi.Parameter()
+    name_data = luigi.Parameter()
     
     def requires(self):
-        return PreprocessData(data_file_path=self.data_file_path, model_directory_path=self.model_directory_path)
+        return PreprocessData(data_file_path=self.data_file_path, model_directory_path=self.model_directory_path, name_data=self.name_data)
     
     def output(self):
         config = OmegaConf.load(self.model_directory_path + '/config.yaml')
@@ -32,6 +33,10 @@ class GenerateEmbeddingsEval(luigi.Task):
 
 if __name__=="__main__":
     config = OmegaConf.load('resources/config.yaml')
-    tasks = [PreprocessSpatialTranscriptomics(model_directory_path=config.model_directory_path, name_data=name) 
-             for name in config.list_ST_name_data]
+    name = 'UC6_I'
+    tasks = [GenerateEmbeddingsEval(
+                data_file_path = f'{config.data_directory_path}/{name}.zarr',
+                model_directory_path=config.model_directory_path, 
+                name_data=name)]
     luigi.build(tasks, local_scheduler=True)
+    
