@@ -1,6 +1,6 @@
 graph TD
-    TrainRegressor__home_catskills__b876305a0e[TrainRegressor]
-    GenerateEmbeddings_resources_train_6ef843130d --> TrainRegressor__home_catskills__b876305a0e
+    TrainRegressor_resources_782ade81d0[TrainRegressor]
+    GenerateEmbeddings_resources_train_6ef843130d --> TrainRegressor_resources_782ade81d0
     GenerateEmbeddings_resources_train_6ef843130d[GenerateEmbeddings]
     CreateGeneList_resources_782ade81d0 --> GenerateEmbeddings_resources_train_6ef843130d
     CreateGeneList_resources_782ade81d0[CreateGeneList]
@@ -8,9 +8,22 @@ graph TD
     CreateTrainTestFiles_resources_782ade81d0[CreateTrainTestFiles]
     CombineH5Files_resources_782ade81d0 --> CreateTrainTestFiles_resources_782ade81d0
     CombineH5Files_resources_782ade81d0[CombineH5Files]
-    GenerateEmbeddings_resources_test_fec1a28597 --> TrainRegressor__home_catskills__b876305a0e
+    PreprocessSpatialTranscriptomics_resources_UC1_NI_df5de6ad38 --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC1_NI_df5de6ad38[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC9_I_94f2038798 --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC9_I_94f2038798[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC6_I_e68cbc9cc4 --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC6_I_e68cbc9cc4[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_DC5_5af576daf9 --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_DC5_5af576daf9[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC7_I_b0101f7f52 --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC7_I_b0101f7f52[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC1_I_7c32b6a34a --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC1_I_7c32b6a34a[PreprocessSpatialTranscriptomics]
+    PreprocessSpatialTranscriptomics_resources_UC6_NI_bb1a623a1b --> CombineH5Files_resources_782ade81d0
+    PreprocessSpatialTranscriptomics_resources_UC6_NI_bb1a623a1b[PreprocessSpatialTranscriptomics]
+    GenerateEmbeddings_resources_test_fec1a28597 --> TrainRegressor_resources_782ade81d0
     GenerateEmbeddings_resources_test_fec1a28597[GenerateEmbeddings]
     CreateGeneList_resources_782ade81d0 --> GenerateEmbeddings_resources_test_fec1a28597
     CreateTrainTestFiles_resources_782ade81d0 --> GenerateEmbeddings_resources_test_fec1a28597
-    CreateGeneList__home_catskills__b876305a0e --> TrainRegressor__home_catskills__b876305a0e
-    CreateGeneList__home_catskills__b876305a0e[CreateGeneList]
+    CreateGeneList_resources_782ade81d0 --> TrainRegressor_resources_782ade81d0

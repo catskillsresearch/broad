@@ -61,7 +61,7 @@ def config_yaml_mk(
         "embed_dataroot": os.path.join(dir_processed_dataset, "ST_data_emb"),
         "n_fold": 2,
         "batch_size": 128,
-        "epochs": 100,
+        "epochs": 5000,
         "num_workers": 0,
         "alpha": None,
         "normalize": False,
