@@ -33,6 +33,8 @@ def combine_h5_files(config):
                 "expr_path": expr_file
             })
     df_all_ST = pd.DataFrame(all_ST)
+    pd.set_option('display.max_colwidth', None)
+    print(df_all_ST)
     combine_h5ad_files(df_all_ST.expr_path.values, config.all_h5ad_fn)
     combine_hdf5_files(df_all_ST.patches_path.values, config.all_h5_fn)
 

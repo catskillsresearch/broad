@@ -3,7 +3,7 @@ from MLPRegressor import MLPRegressor
 
 def load_models_from_directories(base_path):
     """
-    Load all trained regression models (one model for each cross-validation split)
+    Load all trained regression models 
     Load 'model_ridge.pkl' or 'model_mlp.pkl' from each directory within the base_path.
 
     :param base_path: The parent directory containing split subdirectories.

@@ -29,4 +29,6 @@ if __name__=="__main__":
     config = OmegaConf.load('resources/config.yaml')
     tasks = [PreprocessSpatialTranscriptomics(model_directory_path=config.model_directory_path, name_data=name) 
              for name in config.list_ST_name_data]
-    luigi.build(tasks, local_scheduler=True)
+    import multiprocessing
+    total_cores = multiprocessing.cpu_count()
+    luigi.build(tasks, local_scheduler=True, workers = total_cores)

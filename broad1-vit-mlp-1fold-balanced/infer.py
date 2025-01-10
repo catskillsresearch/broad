@@ -30,8 +30,10 @@ def infer(
     if hostname == 'catskills-Z390-AORUS-MASTER':
         from visualize_task_graph import generate_mermaid_rules
         generate_mermaid_rules(task, 'infer.mmd')
-
-    luigi.build([task], local_scheduler=True)
+    
+    import multiprocessing
+    total_cores = multiprocessing.cpu_count()
+    luigi.build([task], local_scheduler=True, workers = total_cores)
 
     predictions_fn = f'{model_directory_path}/{name_data}_predictions.csv'
     prediction = pd.read_csv(predictions_fn)

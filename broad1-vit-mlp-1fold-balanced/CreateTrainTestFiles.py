@@ -1,7 +1,7 @@
 import luigi, os
 from omegaconf import OmegaConf
 from BaseTask import BaseTask
-from create_train_test_split import create_train_test_split
+from create_train_test_files import create_train_test_files
 from CombineH5Files import CombineH5Files
 
 class CreateTrainTestFiles(BaseTask):
@@ -18,7 +18,7 @@ class CreateTrainTestFiles(BaseTask):
 
     def run(self):
         config = self.get_config()
-        create_train_test_split(config)
+        create_train_test_files(config)
 
 if __name__=="__main__":
     luigi.build([CreateTrainTestFiles(model_directory_path='resources')], local_scheduler=True)

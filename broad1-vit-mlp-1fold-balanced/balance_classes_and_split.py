@@ -41,3 +41,8 @@ def balance_classes_and_split(h5_file_path, train_test_split=0.9):
     test_indices.sort()
 
     return class_dict.keys(), np.vectorize(lambda x: x.decode())(barcodes), np.array(train_indices, dtype=int), np.array(test_indices, dtype=int)
+
+if __name__=="__main__":
+    from omegaconf import OmegaConf
+    config = OmegaConf.load('resources/config.yaml')
+    classes, barcodes, train_idx, test_idx = balance_classes_and_split(config.all_h5_fn)
