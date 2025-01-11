@@ -10,7 +10,7 @@ class CreateGeneList(BaseTask):
 
     def run(self):
         config = self.get_config()
-        zarr_file = os.path.join(config.data_directory_path, f"{config.list_ST_name_data[0]}.zarr")
+        zarr_file = os.path.join(config.data_directory_path, f"UC1_NI.zarr")
         os.makedirs(config.dir_dataset, exist_ok=True)
         genes_json_mk(config.dir_dataset, zarr_file)
 

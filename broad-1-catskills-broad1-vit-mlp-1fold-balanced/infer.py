@@ -37,6 +37,7 @@ def infer(
 
     predictions_fn = f'{model_directory_path}/{name_data}_predictions.csv'
     prediction = pd.read_csv(predictions_fn)
+    print("RETURNING PREDICTION FOR", name_data, len(prediction))
     return prediction
 
 if __name__=="__main__":

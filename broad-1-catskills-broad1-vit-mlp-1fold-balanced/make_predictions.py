@@ -30,4 +30,5 @@ def make_predictions(data_file, model_directory_path, predictions_file, embeddin
 if __name__=="__main__":
     from omegaconf import OmegaConf
     config = OmegaConf.load('resources/config.yaml')
-    make_predictions ('data/DC1.zarr', 'resources', 'resources/DC1_predictions.csv', 'resources/processed_dataset_test/ST_data_emb/DC1.h5', 'DC1')
+    make_predictions ('data/DC1.zarr', 'resources', 'resources/DC1_predictions.csv', 
+                      'resources/processed_dataset_test/ST_data_emb/DC1.h5', 'DC1')

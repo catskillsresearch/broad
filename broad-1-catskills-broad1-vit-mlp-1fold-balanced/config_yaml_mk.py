@@ -41,7 +41,7 @@ def config_yaml_mk(
 
     from glob import glob
     fns = glob(f'{data_directory_path}/*.zarr')
-    st_names = [os.path.basename(fn).split('.')[0] for fn in fns if 'DC1' not in fn]
+    st_names = [os.path.basename(fn).split('.')[0] for fn in fns]
     
     # Training parameters
     args_dict = {
@@ -61,7 +61,7 @@ def config_yaml_mk(
         "embed_dataroot": os.path.join(dir_processed_dataset, "ST_data_emb"),
         "n_fold": 2,
         "batch_size": 128,
-        "epochs": 5000,
+        "epochs": 100, # 5000,
         "num_workers": 0,
         "alpha": None,
         "normalize": False,
