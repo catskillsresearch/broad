@@ -20,7 +20,7 @@ def load_models_from_directories(base_path):
         models['mlp'] = torch.load(mlp_path)
         print(f"Loaded MLP model from {mlp_path}")
     else:
-        print(f"No model found in {dir_path}")
+        print(f"No model found in {base_path}")
 
     return models
 
