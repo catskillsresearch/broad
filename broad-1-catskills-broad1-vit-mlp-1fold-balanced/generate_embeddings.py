@@ -34,9 +34,3 @@ def generate_embeddings(config, tile_h5_path, embed_path, label):
         asset_dict = {'embeddings': embeddings.cpu().numpy()}
         asset_dict.update({key: np.array(val) for key, val in batch.items() if key != 'imgs'})
         save_hdf5(embed_path, asset_dict=asset_dict, mode=mode)
-
-
-if __name__=="__main__":
-    from omegaconf import OmegaConf
-    config = OmegaConf.load('resources/config.yaml')
-    train_regressor(config)
