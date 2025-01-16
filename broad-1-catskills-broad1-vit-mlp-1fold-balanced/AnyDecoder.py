@@ -2,6 +2,7 @@ import torch
 import spatialdata as sd
 import torch, io, timm
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 from sklearn.linear_model import Ridge
 from sklearn.preprocessing import StandardScaler
@@ -62,32 +63,83 @@ class AnyDecoder:
         return TransformerDecoder(self.input_dim, self.output_dim)
 
     def _build_resnet(self):
+
+        class ResidualBlock1D(nn.Module):
+            def __init__(self, in_channels, out_channels, stride=1):
+                super().__init__()
+                self.conv1 = nn.Conv1d(in_channels, out_channels, kernel_size=3, stride=stride, padding=1, bias=False)
+                self.bn1 = nn.BatchNorm1d(out_channels)
+                self.conv2 = nn.Conv1d(out_channels, out_channels, kernel_size=3, padding=1, bias=False)
+                self.bn2 = nn.BatchNorm1d(out_channels)
+                
+                self.shortcut = nn.Sequential()
+                if stride != 1 or in_channels != out_channels:
+                    self.shortcut = nn.Sequential(
+                        nn.Conv1d(in_channels, out_channels, kernel_size=1, stride=stride, bias=False),
+                        nn.BatchNorm1d(out_channels)
+                    )
+        
+            def forward(self, x):
+                out = F.relu(self.bn1(self.conv1(x)))
+                out = self.bn2(self.conv2(out))
+                out += self.shortcut(x)
+                out = F.relu(out)
+                return out
+        
         class ResNetDecoder(nn.Module):
             def __init__(self, input_dim, output_dim):
                 super().__init__()
-                self.resnet = timm.create_model('resnet18', pretrained=False, num_classes=output_dim)
-                self.resnet.conv1 = nn.Conv2d(1, 64, kernel_size=7, stride=2, padding=3, bias=False)
-                self.input_proj = nn.Linear(input_dim, 224*224)
-
+                self.input_proj = nn.Linear(input_dim, 512)
+                self.conv1 = nn.Conv1d(1, 64, kernel_size=7, stride=2, padding=3, bias=False)
+                self.bn1 = nn.BatchNorm1d(64)
+                self.layer1 = self._make_layer(64, 64, 2)
+                self.layer2 = self._make_layer(64, 128, 2, stride=2)
+                self.layer3 = self._make_layer(128, 256, 2, stride=2)
+                self.layer4 = self._make_layer(256, 512, 2, stride=2)
+                self.avgpool = nn.AdaptiveAvgPool1d(1)
+                self.fc = nn.Linear(512, output_dim)
+        
+            def _make_layer(self, in_channels, out_channels, num_blocks, stride=1):
+                layers = []
+                layers.append(ResidualBlock1D(in_channels, out_channels, stride))
+                for _ in range(1, num_blocks):
+                    layers.append(ResidualBlock1D(out_channels, out_channels))
+                return nn.Sequential(*layers)
+        
             def forward(self, x):
-                x = self.input_proj(x).view(-1, 1, 224, 224)
-                return self.resnet(x)
+                x = self.input_proj(x)
+                x = x.unsqueeze(1)  # Add channel dimension
+                x = F.relu(self.bn1(self.conv1(x)))
+                x = self.layer1(x)
+                x = self.layer2(x)
+                x = self.layer3(x)
+                x = self.layer4(x)
+                x = self.avgpool(x)
+                x = x.view(x.size(0), -1)
+                x = self.fc(x)
+                return x
 
         return ResNetDecoder(self.input_dim, self.output_dim)
-
+    
     def _build_vit(self):
+        
         class ViTDecoder(nn.Module):
             def __init__(self, input_dim, output_dim):
                 super().__init__()
+                self.input_proj = nn.Linear(input_dim, 768)
                 self.vit = timm.create_model('vit_base_patch16_224', pretrained=False, num_classes=output_dim)
-                self.input_proj = nn.Linear(input_dim, 3*224*224)
-
+                self.vit.patch_embed = nn.Linear(768, self.vit.embed_dim)
+                num_patches = 1
+                self.vit.pos_embed = nn.Parameter(torch.randn(1, num_patches + 1, self.vit.embed_dim))
+        
             def forward(self, x):
-                x = self.input_proj(x).view(-1, 3, 224, 224)
+                x = self.input_proj(x)
+                x = x.unsqueeze(1)  # Add sequence dimension [batch_size, 1, 768]
                 return self.vit(x)
 
-        return ViTDecoder(self.input_dim, self.output_dim)
 
+        return ViTDecoder(self.input_dim, self.output_dim)
+        
     def NormLoss(self, y_pred, y):
         distances = torch.norm(y_pred - y, dim=1)
         return torch.sum(distances)
@@ -108,27 +160,31 @@ class AnyDecoder:
             scheduler = ReduceLROnPlateau(optimizer, 'min', patience=10, factor=0.5)
             scaler = GradScaler()
             
-            self.model.train()
-            batch_size = len(X_train_tensor)
-            num_batches = 1
-
+            self.model.train()   
+            k = 1
+            batch_size = len(X_train_tensor) // k
+            num_batches = k
             for epoch in range(max_iter):
                 total_loss = 0
                 indices = torch.randperm(len(X_train_tensor))
                 X_train_tensor = X_train_tensor[indices]
                 y_train_tensor = y_train_tensor[indices]
-                batch_X = X_train_tensor
-                batch_y = y_train_tensor
-                optimizer.zero_grad()
-                with torch.amp.autocast('cuda', dtype=torch.float16):
-                    outputs = self.model(batch_X)
-                    loss = criterion(outputs, batch_y)
-                scaler.scale(loss).backward()
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
-                scaler.step(optimizer)
-                scaler.update()
-                total_loss += loss.item()
+                for i in range(num_batches):
+                    start_idx = i * batch_size
+                    end_idx = start_idx + batch_size
+                    batch_X = X_train_tensor[start_idx:end_idx]
+                    batch_y = y_train_tensor[start_idx:end_idx]
+                    optimizer.zero_grad()
+                    with torch.amp.autocast('cuda', dtype=torch.float16):
+                        outputs = self.model(batch_X)
+                        loss = criterion(outputs, batch_y)
+                    scaler.scale(loss).backward()
+                    scaler.unscale_(optimizer)
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=1.0)
+                    scaler.step(optimizer)
+                    scaler.update()
+                    total_loss += loss.item()
+            
                 avg_loss = total_loss / num_batches
                 scheduler.step(avg_loss)
                 writer.add_scalar(f'Loss/{self.model_name}', avg_loss, epoch)
