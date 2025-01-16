@@ -22,7 +22,9 @@ class Infer(luigi.Task):
 
 def infer(
     data_file_path: str,  # Path to a test dataset (in Zarr format) to perform inference on.
-    model_directory_path: str):  # Path to save the trained model and results
+    model_directory_path: str  # Path to save the trained model and results
+):
+    print("INFERINFERINFER")
     name_data = os.path.splitext(os.path.basename(data_file_path))[0]
     task = Infer(data_file_path=data_file_path, model_directory_path=model_directory_path, name_data=name_data)
 

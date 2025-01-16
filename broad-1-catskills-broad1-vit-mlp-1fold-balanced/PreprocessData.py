@@ -28,5 +28,5 @@ if __name__=="__main__":
 
     import multiprocessing
     total_cores = multiprocessing.cpu_count()
-    luigi.build(tasks, local_scheduler=True, workers = total_cores)
+    luigi.build(tasks[0:1], local_scheduler=True, workers = total_cores)
     
