@@ -7,6 +7,8 @@ def train(data_directory_path: str,     # Path to the input data directory
     luigi.build([CreateConfigFile(data_directory_path=data_directory_path,
                                   model_directory_path=model_directory_path)],
                 local_scheduler=True)
+    return
+    
     task = TrainRegressor(model_directory_path=model_directory_path)
    
     hostname = os.uname().nodename
