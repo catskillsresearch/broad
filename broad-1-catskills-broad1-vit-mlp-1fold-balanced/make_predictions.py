@@ -1,20 +1,27 @@
+import os
 import numpy as np
 import pandas as pd
 import spatialdata as sd
-from load_models_from_directories import load_models_from_directories
+from AnyDecoder import AnyDecoder
 from read_assets_from_h5 import read_assets_from_h5
 
 def make_predictions(data_file, model_directory_path, predictions_file, embeddings_fn, sample_id):
     print("make_predictions", (data_file, model_directory_path, predictions_file, embeddings_fn, sample_id))
+    os.environ['PYTORCH_CUDA_ALLOC_CONF']='expandable_segments:True'
     sdata = sd.read_zarr(data_file)
     gene_names = list(sdata["anucleus"].var.index)
     cell_ids = list(sdata["cell_id-group"].obs.query("group == 'test' or group == 'validation'")["cell_id"])
     assets, _ = read_assets_from_h5(embeddings_fn)
     X_test = assets["embeddings"]
-    models = load_models_from_directories(model_directory_path)
+    model_name = 'resnet'
+    input_dim = X_test.shape[1]
+    output_dim = len(gene_names)
+    model_path = f'{model_directory_path}/{model_name}_decoder.pt'
+    decoder = AnyDecoder(input_dim=input_dim, output_dim=output_dim, model_name=model_name) 
+    decoder.load_model(model_path)
     predictions = []
     for split_name in models.keys():
-        preds = models[split_name].predict(X_test)
+        preds = decoder.predict(X_test)
         predictions.append(preds)
     predictions = np.stack(predictions)
     average_predictions = np.mean(predictions, axis=0)

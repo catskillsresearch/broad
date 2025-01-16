@@ -6,10 +6,13 @@ from post_collate_fn import post_collate_fn
 from save_hdf5 import save_hdf5
 import numpy as np
 from tqdm import tqdm
+from AnyInferenceEncoder import AnyInferenceEncoder
 
 def generate_embeddings_eval(input, output, config):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    encoder = inf_encoder_factory(config.encoder)(str(input.weights_file))
+    timm_model_name = 'mobilenetv2_100.ra_in1k'
+    model_path = f'{model_directory_path}/{timm_model_name}.pytorch_model.bin'
+    encoder = AnyInferenceEncoder(weights_root=timm_model_name, weights_path=model_path)
     encoder.eval()
     encoder.to(device)
     tile_dataset = H5Dataset(str(input.patches), chunk_size=config.batch_size, img_transform=encoder.eval_transforms)
