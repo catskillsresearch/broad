@@ -6,9 +6,9 @@ import torchvision.transforms.functional as TF
 import os
 import numpy as np
 
-class AnyInferenceEncoder(nn.Module):
+class AnyEncoder(nn.Module):
     def __init__(self, weights_root, weights_path=None, **build_kwargs):
-        super(AnyInferenceEncoder, self).__init__()
+        super(AnyEncoder, self).__init__()
         self.weights_root = weights_root
         self.weights_path = weights_path
         self.model, self.eval_transforms, self.precision = self._build(weights_root, weights_path, **build_kwargs)

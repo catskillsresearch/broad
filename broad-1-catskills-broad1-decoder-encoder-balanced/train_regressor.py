@@ -1,4 +1,4 @@
-import os, json
+import os, json, joblib
 from load_adata import load_adata
 from merge_dict import merge_dict
 from read_assets_from_h5 import read_assets_from_h5
@@ -20,9 +20,11 @@ def train_regressor(config):
     X_test = test_assets['embeddings']
     test_barcodes = test_assets['barcodes'].flatten().astype(str).tolist()
     y_test = load_adata(config.all_h5ad_balanced_test_fn, normalize=config.normalize).values
-    reg, linprobe_results = train_test_reg(X_train, X_test, y_train, y_test, random_state=config.seed, genes=genes, method=config.method, max_iter=config.epochs)
-    config.regression_model = f"{config.model_directory_path}/model_{config.method}.pkl"
-    save_model(reg, config.model_directory_path, config.method)
+    reg, linprobe_results, scaler = train_test_reg(X_train, X_test, y_train, y_test, random_state=config.seed, genes=genes, method=config.method, max_iter=config.epochs)
+    config.regression_model = f"{config.model_directory_path}/decoder.pt"
+    reg.save_model(config.regression_model)
+    config.scaler_model = f"{config.model_directory_path}/scaler.pkl"
+    joblib.dump(scaler, config.scaler_model) # Later, for testing: scaler = joblib.load(f"{config.model_directory_path}/scaler.pkl")
     linprobe_results.update({'n_train': len(y_train), 'n_test': len(y_test)})
     with open(config.regression_results, 'w') as f:
         json.dump(linprobe_results, f, sort_keys=True, indent=4)

@@ -26,6 +26,11 @@ def infer(
 
     print("CRUNCH TEST CALL INFER", [data_file_path, model_directory_path])
     
+    data_directory_path = os.path.dirname(data_file_path)
+    luigi.build([CreateConfigFile(data_directory_path=data_directory_path,
+                                  model_directory_path=model_directory_path)],
+                local_scheduler=True)
+
     name_data = os.path.splitext(os.path.basename(data_file_path))[0]
     print("INFER name_data=", name_data)
     task = Infer(data_file_path=data_file_path, model_directory_path=model_directory_path, name_data=name_data)

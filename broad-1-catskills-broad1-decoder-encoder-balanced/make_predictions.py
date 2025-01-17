@@ -16,9 +16,12 @@ def make_predictions(data_file, model_directory_path, predictions_file, embeddin
     model_name = 'resnet'
     input_dim = X_test.shape[1]
     output_dim = len(gene_names)
-    model_path = f'{model_directory_path}/{model_name}_decoder.pt'
+
     decoder = AnyDecoder(input_dim=input_dim, output_dim=output_dim, model_name=model_name) 
-    decoder.load_model(model_path)
+    decoder.load_model(f'{model_directory_path}/decoder.pt')
+
+    scaler = joblib.load(f"{model_directory_path}/scaler.pkl")
+    
     predictions = [decoder.predict(X_test)]
     predictions = np.stack(predictions)
     average_predictions = np.mean(predictions, axis=0)

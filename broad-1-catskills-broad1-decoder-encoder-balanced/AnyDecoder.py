@@ -145,6 +145,12 @@ class AnyDecoder:
         distances = torch.norm(y_pred - y, dim=1)
         return torch.sum(distances)
 
+    def train(self):
+        self.model.train()
+
+    def eval(self):
+        self.model.eval()
+
     def fit(self, X_train, y_train, max_iter=1000):
         if self.model_name == 'ridge':
             self.model.fit(X_train, y_train)
@@ -155,15 +161,15 @@ class AnyDecoder:
             X_train_scaled = self.scaler.fit_transform(X_train)
             X_train_tensor = torch.FloatTensor(X_train_scaled).to(self.device)
             y_train_tensor = torch.FloatTensor(y_train).to(self.device)
-            
+            print("X_train_tensor size", X_train_tensor.shape)
             criterion = self.NormLoss
             optimizer = optim.Adam(self.model.parameters(), lr=0.00025, weight_decay=1e-5)
             scheduler = ReduceLROnPlateau(optimizer, 'min', patience=10, factor=0.5)
             scaler = GradScaler()
-            
             self.model.train()   
-            k = 1
+            k = 10
             batch_size = len(X_train_tensor) // k
+            print("batch_size = ", batch_size)
             num_batches = k
             for epoch in tqdm(range(max_iter), total = max_iter):
                 total_loss = 0
@@ -219,4 +225,5 @@ class AnyDecoder:
             import joblib
             self.model = joblib.load(path)
         else:
-            self.model.load_state_dict(torch.load(path))
+            state_dict = torch.load(path, map_location='cpu')
+            self.model.load_state_dict(state_dict)
