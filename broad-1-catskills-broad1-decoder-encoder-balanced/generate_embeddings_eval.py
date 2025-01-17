@@ -1,7 +1,6 @@
 import torch, os
 import pandas as pd
 from H5Dataset import H5Dataset
-from inf_encoder_factory import inf_encoder_factory
 from post_collate_fn import post_collate_fn
 from save_hdf5 import save_hdf5
 import numpy as np
@@ -10,7 +9,7 @@ from AnyEncoder import AnyEncoder
 
 def generate_embeddings_eval(model_directory_path, input, output, config):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    timm_model_name = 'mobilenetv2_100.ra_in1k'
+    timm_model_name = config.encoder_name
     model_path = f'{model_directory_path}/{timm_model_name}.pytorch_model.bin'
     encoder = AnyEncoder(weights_root=timm_model_name, weights_path=model_path)
     encoder.eval()

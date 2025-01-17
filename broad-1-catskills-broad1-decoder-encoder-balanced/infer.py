@@ -26,11 +26,11 @@ def infer(
     model_directory_path: str):  # Path to save the trained model and results
 
     print("CRUNCH TEST CALL INFER", [data_file_path, model_directory_path])
-    
-    data_directory_path = os.path.dirname(data_file_path)
-    luigi.build([CreateConfigFile(data_directory_path=data_directory_path,
-                                  model_directory_path=model_directory_path)],
-                local_scheduler=True)
+    if 0:
+        data_directory_path = os.path.dirname(data_file_path)
+        luigi.build([CreateConfigFile(data_directory_path=data_directory_path,
+                                      model_directory_path=model_directory_path)],
+                    local_scheduler=True)
 
     name_data = os.path.splitext(os.path.basename(data_file_path))[0]
     print("INFER name_data=", name_data)
