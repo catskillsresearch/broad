@@ -15,7 +15,7 @@ def config_yaml_mk(
     #encoder_weights_name = encoder_name
 
     # Encoder selection
-    encoder_name = "vit_base_patch16_224.augreg2_in21k_ft_in1k"
+    encoder_name = 'mobilenetv2_100.ra_in1k'
     encoder_weights_name = encoder_name
     
     weights_root_fn = os.path.join(model_directory_path, f"{encoder_weights_name}.pytorch_model.bin")
