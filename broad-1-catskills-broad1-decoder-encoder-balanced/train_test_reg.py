@@ -23,14 +23,13 @@ def train_test_reg(X_train, X_test, y_train, y_test,
     output_dim = y_train.shape[1]
     model_name = 'resnet'
     reg = AnyDecoder(input_dim=input_dim, output_dim=output_dim, model_name=model_name)
-    max_iter = 10
+    max_iter = 4
     reg.fit(X_train_scaled, y_train, max_iter)
 
     # Make predictions on the test data
     preds_all = reg.predict(X_test_scaled)
-    preds_all = preds_all.to("cpu").float().numpy()
 
     # Compute the evaluation metrics using the test data and predictions
     results = compute_metrics(y_test, preds_all, genes=genes)
 
-    return reg, results, scalar
+    return reg, results, scaler

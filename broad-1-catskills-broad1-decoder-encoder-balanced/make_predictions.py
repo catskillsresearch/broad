@@ -16,7 +16,7 @@ def make_predictions(data_file, model_directory_path, predictions_file, embeddin
     model_name = 'resnet'
     input_dim = X_test.shape[1]
     output_dim = len(gene_names)
-
+    print("input_dim, output_dim = ", (input_dim, output_dim))
     decoder = AnyDecoder(input_dim=input_dim, output_dim=output_dim, model_name=model_name) 
     decoder.load_model(f'{model_directory_path}/decoder.pt')
 

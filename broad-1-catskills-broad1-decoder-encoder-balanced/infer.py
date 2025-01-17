@@ -2,6 +2,7 @@ import os, luigi
 from omegaconf import OmegaConf
 import pandas as pd
 from GenerateEmbeddingsEval import GenerateEmbeddingsEval
+from CreateConfigFile import CreateConfigFile
 
 class Infer(luigi.Task):
     data_file_path = luigi.Parameter()
