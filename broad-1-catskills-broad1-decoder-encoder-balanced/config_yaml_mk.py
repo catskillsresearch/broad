@@ -45,7 +45,7 @@ def config_yaml_mk(
     args_dict = {
         'data_directory_path': data_directory_path,
         'model_directory_path': model_directory_path,     
-        "encoder": encoder_name,
+        "encoder_name": encoder_name,
         "encoder_weights": encoder_weights_name,
         "method": "mlp",
         "data_directory_path": data_directory_path,
@@ -95,4 +95,4 @@ def config_yaml_mk(
     return config
 
 if __name__=="__main__":
-    config_yaml_mk('/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/data', '/home/catskills/Desktop/broad/broad1-vit-mlp-1fold-balanced/resources')
+    config_yaml_mk('/teamspace/studios/this_studio/broad/broad-1-catskills-broad1-decoder-encoder-balanced/data', '/teamspace/studios/this_studio/broad/broad-1-catskills-broad1-decoder-encoder-balanced/resources')

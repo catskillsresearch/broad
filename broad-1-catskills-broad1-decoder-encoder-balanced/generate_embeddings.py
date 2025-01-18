@@ -11,7 +11,7 @@ from AnyEncoder import AnyEncoder
 def generate_embeddings(config, tile_h5_path, embed_path, label):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     timm_model_name = config.encoder_name
-    model_path = f'{model_directory_path}/{timm_model_name}.pytorch_model.bin'
+    model_path = f'{config.model_directory_path}/{timm_model_name}.pytorch_model.bin'
     encoder = AnyEncoder(weights_root=timm_model_name, weights_path=model_path)
     encoder.eval()
     encoder.to(device)

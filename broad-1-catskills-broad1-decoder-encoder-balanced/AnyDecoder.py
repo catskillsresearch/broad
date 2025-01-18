@@ -156,7 +156,10 @@ class AnyDecoder:
             self.model.fit(X_train, y_train)
         else:
             self.model.to(self.device)
-            writer = SummaryWriter(log_dir=f'../logs/decoders/{self.model_name}')
+            try:
+                writer = SummaryWriter(log_dir=f'../logs/decoders/{self.model_name}')
+            except:
+                writer = None
             
             X_train_scaled = self.scaler.fit_transform(X_train)
             X_train_tensor = torch.FloatTensor(X_train_scaled).to(self.device)
@@ -194,12 +197,14 @@ class AnyDecoder:
             
                 avg_loss = total_loss / num_batches
                 scheduler.step(avg_loss)
-                writer.add_scalar(f'Loss/{self.model_name}', avg_loss, epoch)
-                writer.add_scalar(f'LR/{self.model_name}', scheduler.get_last_lr()[0], epoch)
+                if writer is not None:
+                    writer.add_scalar(f'Loss/{self.model_name}', avg_loss, epoch)
+                    writer.add_scalar(f'LR/{self.model_name}', scheduler.get_last_lr()[0], epoch)
                 if (epoch + 1) % 50 == 0:
                     print(f'Epoch [{epoch+1}/{max_iter}], Average Loss: {avg_loss:.6f}')
             del optimizer
-            writer.close()
+            if writer is not None:
+                writer.close()
 
     def predict(self, X):
         if self.model_name == 'ridge':
