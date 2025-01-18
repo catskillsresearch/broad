@@ -6,9 +6,13 @@ from PreprocessSpatialTranscriptomics import PreprocessSpatialTranscriptomics
 
 class CombineH5Files(BaseTask):
 
+    data_directory_path = luigi.Parameter()
+    model_directory_path = luigi.Parameter()
+
     def requires(self):
         config = self.get_config()
-        return [PreprocessSpatialTranscriptomics(model_directory_path=self.model_directory_path, name_data=name) 
+        return [PreprocessSpatialTranscriptomics(data_directory_path=self.data_directory_path,
+                                                 model_directory_path=self.model_directory_path, name_data=name) 
                 for name in config.list_ST_name_data]
         
     def output(self):
@@ -20,4 +24,8 @@ class CombineH5Files(BaseTask):
         combine_h5_files(config)
 
 if __name__=="__main__":
-    luigi.build([CombineH5Files(model_directory_path='resources')], local_scheduler=True) # test
+    from get_paths import get_paths
+    (data_directory_path, model_directory_path) = get_paths()
+    luigi.build([CombineH5Files(data_directory_path = data_directory_path,
+                                model_directory_path=model_directory_path)], 
+                local_scheduler=True) # test

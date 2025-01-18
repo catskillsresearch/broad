@@ -2,10 +2,17 @@ import luigi, os
 from omegaconf import OmegaConf
 from preprocess_spatial_transcriptomics import preprocess_spatial_transcriptomics
 from BaseTask import BaseTask
-
+from CreateConfigFile import CreateConfigFile
+               
 class PreprocessSpatialTranscriptomics(BaseTask):
     name_data = luigi.Parameter()
+    data_directory_path = luigi.Parameter()
+    model_directory_path = luigi.Parameter()
 
+    def requires(self):
+         return CreateConfigFile(data_directory_path=self.data_directory_path,
+                                 model_directory_path=self.model_directory_path)
+    
     def output(self):
         config = self.get_config()
         return {
@@ -26,8 +33,11 @@ class PreprocessSpatialTranscriptomics(BaseTask):
         preprocess_spatial_transcriptomics(conf)
 
 if __name__=="__main__":
+
+    from get_paths import get_paths
+    (data_directory_path, model_directory_path) = get_paths()
     config = OmegaConf.load('resources/config.yaml')
-    tasks = [PreprocessSpatialTranscriptomics(model_directory_path=config.model_directory_path, name_data=name) 
+    tasks = [PreprocessSpatialTranscriptomics(data_directory_path=data_directory_path,model_directory_path=model_directory_path, name_data=name) 
              for name in config.list_ST_name_data]
     import multiprocessing
     total_cores = multiprocessing.cpu_count()

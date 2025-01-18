@@ -1,5 +1,4 @@
 from skimage.measure import regionprops
-from tqdm import tqdm
 import numpy as np
 
 def extract_spatial_positions(sdata, cell_id_list):
@@ -30,7 +29,7 @@ def extract_spatial_positions(sdata, cell_id_list):
 
     dict_spatial_positions = {}
     # Loop through each region and extract centroid if the cell ID matches
-    for props in tqdm(regions):
+    for props in regions:
         cell_id = props.label
         centroid = props.centroid
         # Extract only coordinates from the provided cell_id list

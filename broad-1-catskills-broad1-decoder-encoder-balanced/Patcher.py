@@ -1,7 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from save_hdf5 import save_hdf5
-from tqdm import tqdm
 from matplotlib.collections import PatchCollection
 from matplotlib.patches import Rectangle
 
@@ -123,7 +122,7 @@ class Patcher:
             path = path + '.h5'
 
         # Loop through each patch and save it to the HDF5 file (loop through __iter__ function)
-        for tile, x, y in tqdm(self):
+        for tile, x, y in self:
             assert tile.shape == (self.patch_size_target, self.patch_size_target, 3)
 
             # Prepare the data to be saved for this patch

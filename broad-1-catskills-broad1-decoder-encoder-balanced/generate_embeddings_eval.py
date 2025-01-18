@@ -4,7 +4,6 @@ from H5Dataset import H5Dataset
 from post_collate_fn import post_collate_fn
 from save_hdf5 import save_hdf5
 import numpy as np
-from tqdm import tqdm
 from AnyEncoder import AnyEncoder
 
 def generate_embeddings_eval(model_directory_path, input, output, config):
@@ -21,7 +20,7 @@ def generate_embeddings_eval(model_directory_path, input, output, config):
         shuffle=False,
         num_workers=config.num_workers
     )
-    for batch_idx, batch in tqdm(enumerate(tile_dataloader), total=len(tile_dataloader)):
+    for batch_idx, batch in enumerate(tile_dataloader), total=len(tile_dataloader):
         batch = post_collate_fn(batch)
         imgs = batch['imgs'].to(device).float()
         with torch.inference_mode():

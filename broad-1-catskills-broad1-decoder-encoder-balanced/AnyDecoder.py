@@ -9,7 +9,6 @@ from sklearn.preprocessing import StandardScaler
 from torch.cuda.amp import autocast, GradScaler
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.tensorboard import SummaryWriter
-from tqdm import tqdm
 
 class AnyDecoder:
     def __init__(self, input_dim=2048, output_dim=460, model_name='mlp'):
@@ -174,7 +173,7 @@ class AnyDecoder:
             batch_size = len(X_train_tensor) // k
             print("batch_size = ", batch_size)
             num_batches = k
-            for epoch in tqdm(range(max_iter), total = max_iter):
+            for epoch in range(max_iter):
                 total_loss = 0
                 indices = torch.randperm(len(X_train_tensor))
                 X_train_tensor = X_train_tensor[indices]
@@ -200,7 +199,7 @@ class AnyDecoder:
                 if writer is not None:
                     writer.add_scalar(f'Loss/{self.model_name}', avg_loss, epoch)
                     writer.add_scalar(f'LR/{self.model_name}', scheduler.get_last_lr()[0], epoch)
-                if (epoch + 1) % 50 == 0:
+                if (epoch + 1) % 100 == 0:
                     print(f'Epoch [{epoch+1}/{max_iter}], Average Loss: {avg_loss:.6f}')
             del optimizer
             if writer is not None:

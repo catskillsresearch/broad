@@ -4,6 +4,10 @@ from BaseTask import BaseTask
 from genes_json_mk import genes_json_mk
 
 class CreateGeneList(BaseTask):
+
+    data_directory_path = luigi.Parameter()
+    model_directory_path = luigi.Parameter()
+    
     def output(self):
         config = self.get_config()
         return luigi.LocalTarget(os.path.join(config.dir_dataset, "var_genes.json"))

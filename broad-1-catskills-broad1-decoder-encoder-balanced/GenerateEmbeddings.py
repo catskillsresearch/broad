@@ -7,11 +7,15 @@ from generate_embeddings import generate_embeddings
 
 class GenerateEmbeddings(BaseTask):
     trainTest = luigi.Parameter()
+    data_directory_path = luigi.Parameter()
+    model_directory_path = luigi.Parameter()
 
     def requires(self):
         return {
-            'gene_list': CreateGeneList(model_directory_path=self.model_directory_path),
-            'h5_file': CreateTrainTestFiles(model_directory_path=self.model_directory_path)
+            'gene_list': CreateGeneList(data_directory_path=self.data_directory_path,
+                                        model_directory_path=self.model_directory_path),
+            'h5_file': CreateTrainTestFiles(data_directory_path=self.data_directory_path,
+                                            model_directory_path=self.model_directory_path)
         }
 
     def output(self):

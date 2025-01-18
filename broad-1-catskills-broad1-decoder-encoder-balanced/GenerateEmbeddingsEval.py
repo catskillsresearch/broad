@@ -5,11 +5,15 @@ from PreprocessData import PreprocessData
 
 class GenerateEmbeddingsEval(luigi.Task):
     data_file_path = luigi.Parameter()
+    data_directory_path = luigi.Parameter()
     model_directory_path = luigi.Parameter()
     name_data = luigi.Parameter()
     
     def requires(self):
-        return PreprocessData(data_file_path=self.data_file_path, model_directory_path=self.model_directory_path, name_data=self.name_data)
+        return PreprocessData(data_file_path=self.data_file_path,
+                              data_directory_path=self.data_directory_path, 
+                              model_directory_path=self.model_directory_path,
+                              name_data=self.name_data)
     
     def output(self):
         config = OmegaConf.load(self.model_directory_path + '/config.yaml')
