@@ -12,11 +12,10 @@ from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
 class AnyDecoder:
-    def __init__(self, input_dim=2048, output_dim=460, model_name='resnet', k=2):
+    def __init__(self, input_dim=2048, output_dim=460, model_name='resnet'):
         self.input_dim = input_dim
         self.output_dim = output_dim
         self.model_name = model_name
-        self.k = k
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = self._build_model()
 
@@ -151,7 +150,7 @@ class AnyDecoder:
     def eval(self):
         self.model.eval()
 
-    def fit(self, X_train_scaled, y_train, max_iter=1000):
+    def fit(self, X_train_scaled, y_train, max_iter=1000, batch_size = 12000):
         if self.model_name == 'ridge':
             self.model.fit(X_train_scaled, y_train)
         else:
@@ -161,27 +160,28 @@ class AnyDecoder:
             except:
                 writer = None
             
-            X_train_tensor = torch.FloatTensor(X_train_scaled).to(self.device)
-            y_train_tensor = torch.FloatTensor(y_train).to(self.device)
-            print("X_train_tensor size", X_train_tensor.shape)
             criterion = self.NormLoss
             optimizer = optim.Adam(self.model.parameters(), lr=0.00025, weight_decay=1e-5)
             scheduler = ReduceLROnPlateau(optimizer, 'min', patience=10, factor=0.5)
             scaler = GradScaler()
-            self.model.train()   
-            batch_size = len(X_train_tensor) // self.k
-            print("batch_size = ", batch_size, "k = ", self.k)
-            num_batches = self.k
+            self.model.train()
+            batch_size
+            num_batches = len(X_train_scaled) // batch_size
+            last_batch_size = len(X_train_scaled) % batch_size
+            if last_batch_size > 0:
+                num_batches += 1
+            print("train decoder: batch size = ", batch_size, "iterations = ", max_iter, "num_batches in ieration = ", num_batches)
             for epoch in tqdm(range(max_iter), total=max_iter):
                 total_loss = 0
-                indices = torch.randperm(len(X_train_tensor))
-                X_train_tensor = X_train_tensor[indices]
-                y_train_tensor = y_train_tensor[indices]
+                indices = torch.randperm(len(X_train_scaled))
+                X_train_scaled = X_train_scaled[indices]
+                y_train = y_train[indices]
                 for i in range(num_batches):
                     start_idx = i * batch_size
                     end_idx = start_idx + batch_size
-                    batch_X = X_train_tensor[start_idx:end_idx]
-                    batch_y = y_train_tensor[start_idx:end_idx]
+                    batch_X = torch.FloatTensor(X_train_scaled[start_idx:end_idx]).to(self.device)
+                    batch_y = torch.FloatTensor(y_train[start_idx:end_idx]).to(self.device)
+                    print("batch_X size", batch_X.shape)                           
                     optimizer.zero_grad()
                     with torch.amp.autocast('cuda', dtype=torch.float16):
                         outputs = self.model(batch_X)
