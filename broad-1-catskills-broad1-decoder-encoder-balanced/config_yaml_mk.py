@@ -88,7 +88,8 @@ def config_yaml_mk(
     config.all_h5_balanced_train_embed_fn = f'{config.model_directory_path}/all_balanced_train_embed.h5'
     config.all_h5_balanced_test_embed_fn = f'{config.model_directory_path}/all_balanced_test_embed.h5'
     config.gene_list = f"{config.dir_dataset}/var_genes.json"
-    config.regression_model = f"{config.model_directory_path}/model_{config.method}.pkl"
+    config.regression_model = f"{config.model_directory_path}/decoder.pt"
+    config.regression_scaler = f"{config.model_directory_path}/scaler.pkl"
     config.regression_results = f"{config.model_directory_path}/results_regressor.json"
     
     OmegaConf.save(config=config, f=config_path)

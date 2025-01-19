@@ -20,8 +20,8 @@ def infer(
     from visualize_task_graph import generate_mermaid_rules
     generate_mermaid_rules(task, f'{model_directory_path}/infer.mmd')
     
-    luigi.build([task], local_scheduler=True)
-
+    luigi.build([task], local_scheduler=True, workers = 1)
+ 
     predictions_fn = f'{model_directory_path}/{name_data}_predictions.csv'
     prediction = pd.read_csv(predictions_fn)
     print("RETURNING PREDICTION FOR", name_data, len(prediction))

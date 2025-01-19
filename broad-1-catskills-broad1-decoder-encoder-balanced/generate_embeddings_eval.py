@@ -20,7 +20,7 @@ def generate_embeddings_eval(model_directory_path, input, output, config):
         shuffle=False,
         num_workers=config.num_workers
     )
-    for batch_idx, batch in enumerate(tile_dataloader), total=len(tile_dataloader):
+    for batch_idx, batch in enumerate(tile_dataloader):
         batch = post_collate_fn(batch)
         imgs = batch['imgs'].to(device).float()
         with torch.inference_mode():

@@ -17,7 +17,8 @@ class TrainRegressor(BaseTask):
     def output(self):
         config = self.get_config()
         return {'performance': luigi.LocalTarget(config.regression_results),
-                'model': luigi.LocalTarget(config.regression_model)}
+                'model': luigi.LocalTarget(config.regression_model),
+                'scaler': luigi.LocalTarget(config.regression_scaler)}
 
     def run(self):
         config = self.get_config()
