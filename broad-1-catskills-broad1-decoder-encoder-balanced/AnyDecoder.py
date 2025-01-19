@@ -17,7 +17,6 @@ class AnyDecoder:
         self.model_name = model_name
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = self._build_model()
-        self.scaler = StandardScaler()
 
     def _build_model(self):
         if self.model_name == 'mlp':
@@ -150,9 +149,9 @@ class AnyDecoder:
     def eval(self):
         self.model.eval()
 
-    def fit(self, X_train, y_train, max_iter=1000):
+    def fit(self, X_train_scaled, y_train, max_iter=1000):
         if self.model_name == 'ridge':
-            self.model.fit(X_train, y_train)
+            self.model.fit(X_train_scaled, y_train)
         else:
             self.model.to(self.device)
             try:
@@ -160,7 +159,6 @@ class AnyDecoder:
             except:
                 writer = None
             
-            X_train_scaled = self.scaler.fit_transform(X_train)
             X_train_tensor = torch.FloatTensor(X_train_scaled).to(self.device)
             y_train_tensor = torch.FloatTensor(y_train).to(self.device)
             print("X_train_tensor size", X_train_tensor.shape)
@@ -205,13 +203,12 @@ class AnyDecoder:
             if writer is not None:
                 writer.close()
 
-    def predict(self, X):
+    def predict(self, X_scaled):
         if self.model_name == 'ridge':
             return self.model.predict(X)
         else:
             self.model.eval()
             self.model.to(self.device)
-            X_scaled = self.scaler.fit_transform(X)
             X_tensor = torch.FloatTensor(X_scaled).to(self.device)
             with torch.no_grad():
                 preds = self.model(X_tensor)
