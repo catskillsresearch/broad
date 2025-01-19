@@ -12,7 +12,7 @@ from torch.utils.tensorboard import SummaryWriter
 from tqdm import tqdm
 
 class AnyDecoder:
-    def __init__(self, input_dim=2048, output_dim=460, model_name='resnet', k=1):
+    def __init__(self, input_dim=2048, output_dim=460, model_name='resnet', k=2):
         self.input_dim = input_dim
         self.output_dim = output_dim
         self.model_name = model_name
