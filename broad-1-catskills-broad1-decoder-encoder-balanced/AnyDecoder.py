@@ -9,12 +9,14 @@ from sklearn.preprocessing import StandardScaler
 from torch.cuda.amp import autocast, GradScaler
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from torch.utils.tensorboard import SummaryWriter
+from tqdm import tqdm
 
 class AnyDecoder:
-    def __init__(self, input_dim=2048, output_dim=460, model_name='mlp'):
+    def __init__(self, input_dim=2048, output_dim=460, model_name='resnet', k=1):
         self.input_dim = input_dim
         self.output_dim = output_dim
         self.model_name = model_name
+        self.k = k
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = self._build_model()
 
@@ -167,11 +169,10 @@ class AnyDecoder:
             scheduler = ReduceLROnPlateau(optimizer, 'min', patience=10, factor=0.5)
             scaler = GradScaler()
             self.model.train()   
-            k = 10
-            batch_size = len(X_train_tensor) // k
-            print("batch_size = ", batch_size)
-            num_batches = k
-            for epoch in range(max_iter):
+            batch_size = len(X_train_tensor) // self.k
+            print("batch_size = ", batch_size, "k = ", self.k)
+            num_batches = self.k
+            for epoch in tqdm(range(max_iter), total=max_iter):
                 total_loss = 0
                 indices = torch.randperm(len(X_train_tensor))
                 X_train_tensor = X_train_tensor[indices]
