@@ -23,7 +23,7 @@ def train_test_reg(X_train, X_test, y_train, y_test,
     output_dim = y_train.shape[1]
     model_name = 'resnet'
     reg = AnyDecoder(input_dim=input_dim, output_dim=output_dim, model_name=model_name)
-    reg.fit(X_train_scaled, y_train, max_iter = max_iter, batch_size = 12000)
+    reg.fit(X_train_scaled, y_train, max_iter = max_iter, batch_size = 8000)
     # Make predictions on the test data
     preds_all = reg.predict(X_test_scaled)
 

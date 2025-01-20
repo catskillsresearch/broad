@@ -7,27 +7,17 @@ from torch.optim.lr_scheduler import ReduceLROnPlateau
 from tqdm import tqdm
 from AnyEncoder import AnyEncoder
 from AnyDecoder import AnyDecoder
-
-class Discriminator(nn.Module):
-    def __init__(self, input_dim):
-        super(Discriminator, self).__init__()
-        self.model = nn.Sequential(
-            nn.Linear(input_dim, 256),
-            nn.LeakyReLU(0.2),
-            nn.Linear(256, 128),
-            nn.LeakyReLU(0.2),
-            nn.Linear(128, 1),
-            nn.Sigmoid()
-        )
-
-    def forward(self, x):
-        return self.model(x)
+from Discriminator import Discriminator
+from CombinedDataset import CombinedDataset
 
 class GeneExpressionGAN(nn.Module):
-    def __init__(self, encoder_weights_root, decoder_input_dim=768, decoder_output_dim=460):
+    def __init__(self, 
+                 model_path = 'resources/mobilenetv2_100.ra_in1k.pytorch_model.bin', 
+                 encoder_weights_root= 'mobilenetv2_100.ra_in1k',  
+                 decoder_input_dim=320, 
+                 decoder_output_dim=460):
         super(GeneExpressionGAN, self).__init__()
-        
-        self.encoder = AnyEncoder(weights_root=encoder_weights_root)
+        self.encoder = AnyEncoder(weights_root=encoder_weights_root, weights_path=model_path)
         self.decoder = AnyDecoder(input_dim=decoder_input_dim, output_dim=decoder_output_dim).model
         self.discriminator = Discriminator(decoder_output_dim)
 
@@ -36,13 +26,13 @@ class GeneExpressionGAN(nn.Module):
         gene_expression = self.decoder(encoded_features)
         return gene_expression
 
-    def fit(self, X_train, y_train, batch_size=32, num_epochs=100, lr=0.0002, beta1=0.5):
+    def fit(self, tile_dataset, y_train, batch_size=32, num_epochs=100, lr=0.0002, beta1=0.5, num_workers=4):
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(device)
 
-        # Create DataLoader
-        dataset = TensorDataset(torch.FloatTensor(X_train), torch.FloatTensor(y_train))
-        dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+        # Create CombinedDataset and DataLoader
+        combined_dataset = CombinedDataset(tile_dataset, y_train)
+        dataloader = DataLoader(combined_dataset, batch_size=batch_size, shuffle=True, num_workers=num_workers)
 
         criterion = nn.MSELoss()
         optimizer_G = optim.Adam(list(self.encoder.parameters()) + list(self.decoder.parameters()), lr=lr, betas=(beta1, 0.999))
@@ -101,7 +91,7 @@ class GeneExpressionGAN(nn.Module):
 
             if (epoch + 1) % 10 == 0:
                 print(f"Epoch [{epoch+1}/{num_epochs}], D Loss: {avg_d_loss:.4f}, G Loss: {avg_g_loss:.4f}")
-
+                
     def predict(self, X):
         self.eval()
         device = next(self.parameters()).device
