@@ -6,39 +6,12 @@ def config_yaml_mk(
     model_directory_path: str  # Path to save the trained model and results
 ):
     config_path = os.path.join(model_directory_path, "config.yaml")
-
     if os.path.exists(config_path):
         OmegaConf.load(config_path)
-        
-    # Encoder selection
-    #encoder_name = "densenet121.tv_in1k"
-    #encoder_weights_name = encoder_name
-
-    # Encoder selection
     encoder_name = 'mobilenetv2_100.ra_in1k'
     encoder_weights_name = encoder_name
-    
     weights_root_fn = os.path.join(model_directory_path, f"{encoder_weights_name}.pytorch_model.bin")
-    
-    # Directory to store the processed train dataset 
     dir_processed_dataset = os.path.join(model_directory_path, "processed_dataset")
-
-    """
-    list_ST_name_data: list
-        List of spatial transcriptomics data names.
-    data_directory_path: str
-        Path to the directory containing the input data in `.zarr` format.
-    dir_processed_dataset: str
-        Path to the directory where processed datasets and outputs will be saved.
-    size_subset: int, optional
-        ST data sample size. If None, no sampling.
-    target_patch_size: int, optional
-        Target size of image patches to extract.
-    vis_width: int, optional
-        Width of the visualization output for spatial and image patches.
-    show_extracted_images: bool
-    """
-
     from glob import glob
     fns = glob(f'{data_directory_path}/*.zarr')
     # Training parameters
@@ -57,9 +30,8 @@ def config_yaml_mk(
         "overwrite": True,
         "dir_dataset": dir_processed_dataset,
         "embed_dataroot": os.path.join(dir_processed_dataset, "ST_data_emb"),
-        "n_fold": 2,
         "batch_size": 128,
-        "epochs": 1200,
+        "epochs": 1, # 1200,
         "num_workers": 0,
         "alpha": None,
         "normalize": False,
@@ -74,8 +46,7 @@ def config_yaml_mk(
             fn = args_dict[key]
             if not os.path.exists(fn):
                 os.makedirs(fn, exist_ok = True)
-                print('created', fn)
-                
+                print('created', fn)        
     config = OmegaConf.create(args_dict)
     config.patch_files = [os.path.join(config.dir_dataset, "patches", f"{name_data}.h5") for name_data in config.list_ST_name_data]
     config.adata_files = [os.path.join(config.dir_dataset, "adata", f"{name_data}.h5ad") for name_data in config.list_ST_name_data]

@@ -6,7 +6,7 @@ from torch.cuda.amp import autocast, GradScaler
 from torch.optim.lr_scheduler import ReduceLROnPlateau
 from tqdm import tqdm
 from AnyEncoder import AnyEncoder
-from AnyDecoder import AnyDecoder
+from ResNetDecoder import ResNetDecoder
 from Discriminator import Discriminator
 from CombinedDataset import CombinedDataset
 
@@ -18,7 +18,7 @@ class GeneExpressionGAN(nn.Module):
                  decoder_output_dim=460):
         super(GeneExpressionGAN, self).__init__()
         self.encoder = AnyEncoder(weights_root=encoder_weights_root, weights_path=model_path)
-        self.decoder = AnyDecoder(input_dim=decoder_input_dim, output_dim=decoder_output_dim).model
+        self.decoder = ResNetDecoder(input_dim=decoder_input_dim, output_dim=decoder_output_dim)
         self.discriminator = Discriminator(decoder_output_dim)
 
     def forward(self, x):
