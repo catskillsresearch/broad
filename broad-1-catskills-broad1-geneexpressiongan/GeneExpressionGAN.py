@@ -8,6 +8,12 @@ from tqdm import tqdm
 from AnyEncoder import AnyEncoder
 from ResNetDecoder import ResNetDecoder
 from Discriminator import Discriminator
+from post_collate_fn import post_collate_fn
+from torch.optim import Adam
+from torch.optim.lr_scheduler import ReduceLROnPlateau
+from tqdm import tqdm
+import numpy as np
+from DataPrefetcher import DataPrefetcher
 
 class GeneExpressionGAN(nn.Module):
     def __init__(self, 
@@ -28,110 +34,6 @@ class GeneExpressionGAN(nn.Module):
     def set_encoder_trainable(self, trainable):
         for param in self.encoder.parameters():
             param.requires_grad = trainable
-
-    def fit(self, tile_dataset, y_train, batch_size=128, num_epochs=100, lr=0.0002, beta1=0.5, num_workers=4, encoder_unfreeze_epoch=50):
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.to(device)
-
-        # Initially freeze the encoder
-        self.set_encoder_trainable(False)
-
-        # Create DataLoader
-        dataloader = DataLoader(
-            tile_dataset,
-            batch_size=1,
-            shuffle=False,
-            num_workers=num_workers,
-            collate_fn=post_collate_fn
-        )
-
-        criterion = nn.MSELoss()
-        
-        # Separate optimizers for encoder and decoder
-        optimizer_E = optim.Adam(self.encoder.parameters(), lr=lr/10, betas=(beta1, 0.999))
-        optimizer_D = optim.Adam(self.decoder.parameters(), lr=lr, betas=(beta1, 0.999))
-        optimizer_Disc = optim.Adam(self.discriminator.parameters(), lr=lr, betas=(beta1, 0.999))
-        
-        scheduler_E = ReduceLROnPlateau(optimizer_E, 'min', patience=10, factor=0.5)
-        scheduler_D = ReduceLROnPlateau(optimizer_D, 'min', patience=10, factor=0.5)
-        scheduler_Disc = ReduceLROnPlateau(optimizer_Disc, 'min', patience=10, factor=0.5)
-        
-        scaler = GradScaler()
-
-        num_batches = len(tile_dataset)
-
-        for epoch in tqdm(range(num_epochs), total=num_epochs):
-            total_d_loss = 0
-            total_g_loss = 0
-            
-            # Unfreeze encoder after specified epoch
-            if epoch == encoder_unfreeze_epoch:
-                self.set_encoder_trainable(True)
-                print("Unfreezing encoder")
-            
-            for batch_idx, batch in enumerate(dataloader):
-                batch = post_collate_fn(batch)
-                images = batch['imgs'].to(device).float()
-                real_gene_expressions = torch.from_numpy(y_train[batch_idx*128:(batch_idx+1)*128]).to(device).float()
-                
-                # Train Discriminator
-                optimizer_Disc.zero_grad()
-                
-                with torch.autocast(device_type='cuda', dtype=self.encoder.precision):
-                    fake_gene_expressions = self(images)
-                    d_real = self.discriminator(real_gene_expressions)
-                    d_fake = self.discriminator(fake_gene_expressions.detach())
-                    
-                    d_loss_real = criterion(d_real, torch.ones_like(d_real))
-                    d_loss_fake = criterion(d_fake, torch.zeros_like(d_fake))
-                    d_loss = (d_loss_real + d_loss_fake) / 2
-                
-                scaler.scale(d_loss).backward()
-                scaler.step(optimizer_Disc)
-
-                # Train Generator (Encoder + Decoder)
-                optimizer_E.zero_grad()
-                optimizer_D.zero_grad()
-                
-                with torch.autocast(device_type='cuda', dtype=self.encoder.precision):
-                    fake_gene_expressions = self(images)
-                    g_loss_adv = criterion(self.discriminator(fake_gene_expressions), torch.ones_like(d_fake))
-                    g_loss_rec = criterion(fake_gene_expressions, real_gene_expressions)
-                    
-                    g_loss = g_loss_adv + g_loss_rec
-                
-                scaler.scale(g_loss).backward()
-                scaler.step(optimizer_E)
-                scaler.step(optimizer_D)
-
-                scaler.update()
-
-                total_d_loss += d_loss.item()
-                total_g_loss += g_loss.item()
-
-                if batch_idx == num_batches - 1:  # Last batch
-                    break
-
-            avg_d_loss = total_d_loss / num_batches
-            avg_g_loss = total_g_loss / num_batches
-            
-            scheduler_Disc.step(avg_d_loss)
-            scheduler_E.step(avg_g_loss)
-            scheduler_D.step(avg_g_loss)
-
-            if (epoch + 1) % 10 == 0:
-                print(f"Epoch [{epoch+1}/{num_epochs}], D Loss: {avg_d_loss:.4f}, G Loss: {avg_g_loss:.4f}")
-
-    def predict(self, X):
-        self.eval()
-        device = next(self.parameters()).device
-        X_tensor = torch.FloatTensor(X).to(device)
-        
-        with torch.no_grad():
-            gene_expressions = self(X_tensor)
-        
-        return gene_expressions.cpu().numpy()
-
 
     def save_weights(self, save_dir):
         """
@@ -188,3 +90,100 @@ class GeneExpressionGAN(nn.Module):
         model.load_weights(load_dir, load_discriminator=False)
         model.eval()
         return model
+
+    def fit(self, tile_dataset, y_train, batch_size=128, num_epochs=100, lr=0.0002, beta1=0.5, num_workers=4, split_size=64):
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.to(device)
+    
+        # Create DataLoader with pinned memory for faster data transfer
+        dataloader = DataLoader(
+            tile_dataset,
+            batch_size=1,
+            shuffle=False,
+            num_workers=num_workers,
+            pin_memory=True
+        )
+    
+        prefetcher = DataPrefetcher(dataloader, device)
+    
+        criterion = torch.nn.MSELoss()
+        
+        optimizer_G = Adam(list(self.encoder.parameters()) + list(self.decoder.parameters()), lr=lr, betas=(beta1, 0.999))
+        optimizer_D = Adam(self.discriminator.parameters(), lr=lr, betas=(beta1, 0.999))
+        
+        scheduler_G = ReduceLROnPlateau(optimizer_G, 'min', patience=10, factor=0.5)
+        scheduler_D = ReduceLROnPlateau(optimizer_D, 'min', patience=10, factor=0.5)
+        
+        scaler = GradScaler()
+    
+        num_batches = len(tile_dataset)
+    
+        for epoch in tqdm(range(num_epochs), total=num_epochs):
+            total_d_loss = 0
+            total_g_loss = 0
+            
+            batch = prefetcher.next()
+            batch_idx = 0
+            
+            while batch is not None:
+                images = batch['imgs'].float()
+                real_gene_expressions = torch.from_numpy(y_train[batch_idx*128:(batch_idx+1)*128]).to(device).float()
+                
+                d_loss_sum = 0
+                g_loss_sum = 0
+                num_splits = (images.size(0) + split_size - 1) // split_size  # Ceiling division
+    
+                for i in range(0, images.size(0), split_size):
+                    split_images = images[i:i+split_size]
+                    split_real_gene_expressions = real_gene_expressions[i:i+split_size]
+    
+                    # Train Discriminator
+                    optimizer_D.zero_grad(set_to_none=True)
+                    
+                    with autocast():
+                        split_fake_gene_expressions = self(split_images)
+                        d_real = self.discriminator(split_real_gene_expressions)
+                        d_fake = self.discriminator(split_fake_gene_expressions.detach())
+                        
+                        d_loss_real = criterion(d_real, torch.ones_like(d_real))
+                        d_loss_fake = criterion(d_fake, torch.zeros_like(d_fake))
+                        d_loss = (d_loss_real + d_loss_fake) / 2
+                    
+                    scaler.scale(d_loss).backward()
+                    scaler.step(optimizer_D)
+                    scaler.update()
+    
+                    d_loss_sum += d_loss.item()
+    
+                    # Train Generator (Encoder + Decoder)
+                    optimizer_G.zero_grad(set_to_none=True)
+                    
+                    with autocast():
+                        split_fake_gene_expressions = self(split_images)
+                        g_loss_adv = criterion(self.discriminator(split_fake_gene_expressions), torch.ones_like(d_fake))
+                        g_loss_rec = criterion(split_fake_gene_expressions, split_real_gene_expressions)
+                        
+                        g_loss = g_loss_adv + g_loss_rec
+                    
+                    scaler.scale(g_loss).backward()
+                    scaler.step(optimizer_G)
+                    scaler.update()
+    
+                    g_loss_sum += g_loss.item()
+    
+                total_d_loss += d_loss_sum / num_splits
+                total_g_loss += g_loss_sum / num_splits
+    
+                batch_idx += 1
+                if batch_idx == num_batches:
+                    break
+                batch = prefetcher.next()
+    
+            avg_d_loss = total_d_loss / num_batches
+            avg_g_loss = total_g_loss / num_batches
+            
+            scheduler_D.step(avg_d_loss)
+            scheduler_G.step(avg_g_loss)
+    
+            if (epoch + 1) % 10 == 0:
+                print(f"Epoch [{epoch+1}/{num_epochs}], D Loss: {avg_d_loss:.4f}, G Loss: {avg_g_loss:.4f}")
