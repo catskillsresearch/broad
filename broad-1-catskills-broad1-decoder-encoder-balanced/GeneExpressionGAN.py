@@ -8,12 +8,11 @@ from tqdm import tqdm
 from AnyEncoder import AnyEncoder
 from ResNetDecoder import ResNetDecoder
 from Discriminator import Discriminator
-from CombinedDataset import CombinedDataset
 
 class GeneExpressionGAN(nn.Module):
     def __init__(self, 
-                 model_path = 'resources/mobilenetv2_100.ra_in1k.pytorch_model.bin', 
-                 encoder_weights_root= 'mobilenetv2_100.ra_in1k',  
+                 model_path='resources/mobilenetv2_100.ra_in1k.pytorch_model.bin', 
+                 encoder_weights_root='mobilenetv2_100.ra_in1k',  
                  decoder_input_dim=320, 
                  decoder_output_dim=460):
         super(GeneExpressionGAN, self).__init__()
@@ -26,34 +25,59 @@ class GeneExpressionGAN(nn.Module):
         gene_expression = self.decoder(encoded_features)
         return gene_expression
 
-    def fit(self, tile_dataset, y_train, batch_size=32, num_epochs=100, lr=0.0002, beta1=0.5, num_workers=4):
+    def set_encoder_trainable(self, trainable):
+        for param in self.encoder.parameters():
+            param.requires_grad = trainable
+
+    def fit(self, tile_dataset, y_train, batch_size=128, num_epochs=100, lr=0.0002, beta1=0.5, num_workers=4, encoder_unfreeze_epoch=50):
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(device)
 
-        # Create CombinedDataset and DataLoader
-        combined_dataset = CombinedDataset(tile_dataset, y_train)
-        dataloader = DataLoader(combined_dataset, batch_size=batch_size, shuffle=True, num_workers=num_workers)
+        # Initially freeze the encoder
+        self.set_encoder_trainable(False)
+
+        # Create DataLoader
+        dataloader = DataLoader(
+            tile_dataset,
+            batch_size=1,
+            shuffle=False,
+            num_workers=num_workers,
+            collate_fn=post_collate_fn
+        )
 
         criterion = nn.MSELoss()
-        optimizer_G = optim.Adam(list(self.encoder.parameters()) + list(self.decoder.parameters()), lr=lr, betas=(beta1, 0.999))
-        optimizer_D = optim.Adam(self.discriminator.parameters(), lr=lr, betas=(beta1, 0.999))
         
-        scheduler_G = ReduceLROnPlateau(optimizer_G, 'min', patience=10, factor=0.5)
+        # Separate optimizers for encoder and decoder
+        optimizer_E = optim.Adam(self.encoder.parameters(), lr=lr/10, betas=(beta1, 0.999))
+        optimizer_D = optim.Adam(self.decoder.parameters(), lr=lr, betas=(beta1, 0.999))
+        optimizer_Disc = optim.Adam(self.discriminator.parameters(), lr=lr, betas=(beta1, 0.999))
+        
+        scheduler_E = ReduceLROnPlateau(optimizer_E, 'min', patience=10, factor=0.5)
         scheduler_D = ReduceLROnPlateau(optimizer_D, 'min', patience=10, factor=0.5)
+        scheduler_Disc = ReduceLROnPlateau(optimizer_Disc, 'min', patience=10, factor=0.5)
         
         scaler = GradScaler()
+
+        num_batches = len(tile_dataset)
 
         for epoch in tqdm(range(num_epochs), total=num_epochs):
             total_d_loss = 0
             total_g_loss = 0
             
-            for images, real_gene_expressions in dataloader:
-                images, real_gene_expressions = images.to(device), real_gene_expressions.to(device)
+            # Unfreeze encoder after specified epoch
+            if epoch == encoder_unfreeze_epoch:
+                self.set_encoder_trainable(True)
+                print("Unfreezing encoder")
+            
+            for batch_idx, batch in enumerate(dataloader):
+                batch = post_collate_fn(batch)
+                images = batch['imgs'].to(device).float()
+                real_gene_expressions = torch.from_numpy(y_train[batch_idx*128:(batch_idx+1)*128]).to(device).float()
                 
                 # Train Discriminator
-                optimizer_D.zero_grad()
+                optimizer_Disc.zero_grad()
                 
-                with autocast():
+                with torch.autocast(device_type='cuda', dtype=self.encoder.precision):
                     fake_gene_expressions = self(images)
                     d_real = self.discriminator(real_gene_expressions)
                     d_fake = self.discriminator(fake_gene_expressions.detach())
@@ -63,12 +87,13 @@ class GeneExpressionGAN(nn.Module):
                     d_loss = (d_loss_real + d_loss_fake) / 2
                 
                 scaler.scale(d_loss).backward()
-                scaler.step(optimizer_D)
+                scaler.step(optimizer_Disc)
 
                 # Train Generator (Encoder + Decoder)
-                optimizer_G.zero_grad()
+                optimizer_E.zero_grad()
+                optimizer_D.zero_grad()
                 
-                with autocast():
+                with torch.autocast(device_type='cuda', dtype=self.encoder.precision):
                     fake_gene_expressions = self(images)
                     g_loss_adv = criterion(self.discriminator(fake_gene_expressions), torch.ones_like(d_fake))
                     g_loss_rec = criterion(fake_gene_expressions, real_gene_expressions)
@@ -76,22 +101,27 @@ class GeneExpressionGAN(nn.Module):
                     g_loss = g_loss_adv + g_loss_rec
                 
                 scaler.scale(g_loss).backward()
-                scaler.step(optimizer_G)
+                scaler.step(optimizer_E)
+                scaler.step(optimizer_D)
 
                 scaler.update()
 
                 total_d_loss += d_loss.item()
                 total_g_loss += g_loss.item()
 
-            avg_d_loss = total_d_loss / len(dataloader)
-            avg_g_loss = total_g_loss / len(dataloader)
+                if batch_idx == num_batches - 1:  # Last batch
+                    break
+
+            avg_d_loss = total_d_loss / num_batches
+            avg_g_loss = total_g_loss / num_batches
             
-            scheduler_D.step(avg_d_loss)
-            scheduler_G.step(avg_g_loss)
+            scheduler_Disc.step(avg_d_loss)
+            scheduler_E.step(avg_g_loss)
+            scheduler_D.step(avg_g_loss)
 
             if (epoch + 1) % 10 == 0:
                 print(f"Epoch [{epoch+1}/{num_epochs}], D Loss: {avg_d_loss:.4f}, G Loss: {avg_g_loss:.4f}")
-                
+
     def predict(self, X):
         self.eval()
         device = next(self.parameters()).device
@@ -102,18 +132,59 @@ class GeneExpressionGAN(nn.Module):
         
         return gene_expressions.cpu().numpy()
 
-if 0:
-    # Example usage
-    encoder_weights_root = "mobilenetv2_100.ra_in1k"
-    gene_expression_gan = GeneExpressionGAN(encoder_weights_root=encoder_weights_root)
-    
-    # Assuming X_train is an array of 1024x1 image vectors and y_train is an array of 460x1 gene expression vectors
-    # X_train = ...
-    # y_train = ...
-    
-    # Train the GAN
-    gene_expression_gan.fit(X_train, y_train, batch_size=32, num_epochs=100)
-    
-    # Make predictions
-    # X_test = ...
-    predictions = gene_expression_gan.predict(X_test)
+
+    def save_weights(self, save_dir):
+        """
+        Save the weights of the entire GAN model and its subcomponents.
+        
+        Example:
+        
+            gan_model.save_weights('path/to/save/directory')
+        """
+        if not os.path.exists(save_dir):
+            os.makedirs(save_dir)
+        
+        # Save the entire model
+        torch.save(self.state_dict(), os.path.join(save_dir, 'gan_model.pth'))
+        
+        # Save individual components
+        torch.save(self.encoder.state_dict(), os.path.join(save_dir, 'encoder.pth'))
+        torch.save(self.decoder.state_dict(), os.path.join(save_dir, 'decoder.pth'))
+        torch.save(self.discriminator.state_dict(), os.path.join(save_dir, 'discriminator.pth'))
+        
+        print(f"Model weights saved in {save_dir}")
+
+    def load_weights(self, load_dir, load_discriminator=True):
+        """
+        Load the weights of the entire GAN model and its subcomponents.
+
+        Example:
+        
+            gan_model.load_weights('path/to/load/directory')
+        """
+        # Load the entire model
+        self.load_state_dict(torch.load(os.path.join(load_dir, 'gan_model.pth')))
+        
+        # Optionally, load individual components
+        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, 'encoder.pth')))
+        self.decoder.load_state_dict(torch.load(os.path.join(load_dir, 'decoder.pth')))
+        
+        if load_discriminator:
+            self.discriminator.load_state_dict(torch.load(os.path.join(load_dir, 'discriminator.pth')))
+        
+        print(f"Model weights loaded from {load_dir}")
+
+    @classmethod
+    def load_for_prediction(cls, load_dir, **kwargs):
+        """
+        Load the model for prediction (without the discriminator).
+
+        Example:
+
+            prediction_model = GeneExpressionGAN.load_for_prediction('path/to/load/directory')
+            predictions = prediction_model.predict(new_data)
+        """
+        model = cls(**kwargs)
+        model.load_weights(load_dir, load_discriminator=False)
+        model.eval()
+        return model
