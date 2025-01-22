@@ -44,9 +44,10 @@ class GeneExpressionGAN(torch.nn.Module):
         g_loss_sum += self.fit_amp_epoch_batch_train_generator(yhat_batch, y_batch)
 
         # Free up device memory
-        del X_batch, y_batch
-        gc.collect()
-        torch.cuda.empty_cache()
+        if 0:
+            del X_batch, y_batch
+            gc.collect()
+            torch.cuda.empty_cache()
 
         return d_loss_sum, g_loss_sum
 
