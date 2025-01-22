@@ -53,7 +53,7 @@ class GeneExpressionGAN(torch.nn.Module):
     def fit_amp_epoch(self, X_train, y_train, batch_size, num_epochs, epoch):
         total_d_loss = 0
         total_g_loss = 0
-        for batch_idx in range(self.num_batches):
+        for batch_idx in tqdm(range(self.num_batches), total=self.num_batches):
             d_loss_sum, g_loss_sum = self.fit_amp_epoch_batch( X_train, y_train, batch_size, batch_idx)
             total_d_loss += d_loss_sum
             total_g_loss += g_loss_sum
