@@ -2,6 +2,7 @@ import os, luigi
 from omegaconf import OmegaConf
 import pandas as pd
 from PreprocessData import PreprocessData
+from make_predictions import make_predictions
 
 class Inference(luigi.Task):
     data_file_path = luigi.Parameter()
@@ -20,9 +21,8 @@ class Inference(luigi.Task):
     
     def run(self):
         predictions_fn = f"{self.model_directory_path}/{self.name_data}_predictions.csv"
-        embeddings_fn = f"{self.model_directory_path}/processed_dataset_test/ST_data_emb/{self.name_data}.h5"
-        from make_predictions import make_predictions
-        make_predictions(self.data_file_path, self.model_directory_path, predictions_fn, embeddings_fn, self.name_data)
+        patches_fn = f"{self.model_directory_path}/processed_dataset_test/patches/{self.name_data}.h5"
+        make_predictions(self.model_directory_path, predictions_fn, patches_fn, self.name_data)
 
 if __name__=="__main__":
     import sys
