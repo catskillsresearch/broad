@@ -1,5 +1,5 @@
 import numpy as np
-import torch, math, gc
+import torch, math, gc, os
 from AnyEncoder import AnyEncoder
 from Discriminator import Discriminator
 from ResNetDecoder import ResNetDecoder
@@ -84,11 +84,10 @@ class GeneExpressionGAN(torch.nn.Module):
             self.fit_amp(X_train, y_train, batch_size, num_epochs, lr, beta1)
 
     def predict(self, X_train, batch_size=128):
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.eval()  # Set the model to evaluation mode
         self.to(self.device)
-        
         y_pred = []
-        
         with torch.no_grad():  # Disable gradient computation
             for i in range(0, len(X_train), batch_size):
                 X_batch = X_train[i:i+batch_size]
@@ -133,12 +132,12 @@ class GeneExpressionGAN(torch.nn.Module):
             os.makedirs(save_dir)
         
         # Save the entire model
-        torch.save(self.state_dict(), os.path.join(save_dir, 'gan_model.pth'))
+        torch.save(self.state_dict(), os.path.join(save_dir, 'gan_model.pt'))
         
         # Save individual components
-        torch.save(self.encoder.state_dict(), os.path.join(save_dir, 'encoder.pth'))
-        torch.save(self.decoder.state_dict(), os.path.join(save_dir, 'decoder.pth'))
-        torch.save(self.discriminator.state_dict(), os.path.join(save_dir, 'discriminator.pth'))
+        torch.save(self.encoder.state_dict(), os.path.join(save_dir, 'encoder.pt'))
+        torch.save(self.decoder.state_dict(), os.path.join(save_dir, 'decoder.pt'))
+        torch.save(self.discriminator.state_dict(), os.path.join(save_dir, 'discriminator.pt'))
         
         print(f"Model weights saved in {save_dir}")
 
@@ -151,16 +150,17 @@ class GeneExpressionGAN(torch.nn.Module):
             gan_model.load_weights('path/to/load/directory')
         """
         # Load the entire model
-        self.load_state_dict(torch.load(os.path.join(load_dir, 'gan_model.pth')))
+        self.load_state_dict(torch.load(os.path.join(load_dir, 'gan_model.pt'), weights_only=True))
         
         # Optionally, load individual components
-        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, 'encoder.pth')))
-        self.decoder.load_state_dict(torch.load(os.path.join(load_dir, 'decoder.pth')))
+        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, 'encoder.pt'), weights_only=True))
+        self.decoder.load_state_dict(torch.load(os.path.join(load_dir, 'decoder.pt'), weights_only=True))
         
         if load_discriminator:
-            self.discriminator.load_state_dict(torch.load(os.path.join(load_dir, 'discriminator.pth')))
+            self.discriminator.load_state_dict(torch.load(os.path.join(load_dir, 'discriminator.pt'), weights_only=True))
         
         print(f"Model weights loaded from {load_dir}")
+
 
     @classmethod
     def load_for_prediction(cls, load_dir, **kwargs):
@@ -176,5 +176,4 @@ class GeneExpressionGAN(torch.nn.Module):
         model.load_weights(load_dir, load_discriminator=False)
         model.eval()
         return model
-
 

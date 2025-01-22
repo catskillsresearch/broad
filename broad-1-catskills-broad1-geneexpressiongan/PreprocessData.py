@@ -2,8 +2,9 @@ import os, luigi
 from omegaconf import OmegaConf
 import pandas as pd
 from TrainGAN import TrainGAN
+from BaseTask import BaseTask
 
-class PreprocessData(luigi.Task):
+class PreprocessData(BaseTask):
     data_file_path = luigi.Parameter()
     data_directory_path = luigi.Parameter()
     model_directory_path = luigi.Parameter()
@@ -14,11 +15,10 @@ class PreprocessData(luigi.Task):
                         model_directory_path=self.model_directory_path)
         
     def output(self):
-        config = OmegaConf.load(self.model_directory_path + '/config.yaml')
         return luigi.LocalTarget(f"{self.model_directory_path}/processed_dataset_test/patches/{self.name_data}.h5")
     
     def run(self):
-        config = OmegaConf.load(self.model_directory_path + '/config.yaml')
+        config = self.get_config()
         patch_save_dir = f"{self.model_directory_path}/processed_dataset_test/patches"
         os.makedirs(patch_save_dir, exist_ok=True)
         from preprocess_data import preprocess_data
