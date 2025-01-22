@@ -22,8 +22,7 @@ def train_gan(config):
     assets, _ = read_assets_from_h5(config.all_h5_balanced_test_fn)
     X_test = assets['img']
     y_test = load_adata(config.all_h5ad_balanced_test_fn, normalize=config.normalize).values
-    batch_size = 64
-    gan.fit(X_train, y_train, batch_size=batch_size, num_epochs=config.epochs, lr=0.0003, beta1=0.5)
+    gan.fit(X_train, y_train, batch_size=config.batch_size, num_epochs=config.epochs, lr=0.0003, beta1=0.5)
     config.regression_model = f"{config.model_directory_path}/gan.pt"
     gan.save_model(config.regression_model)
     yhat_test = gan.predict(X_test)
