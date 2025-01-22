@@ -30,7 +30,7 @@ def config_yaml_mk(
         "overwrite": True,
         "dir_dataset": dir_processed_dataset,
         "embed_dataroot": os.path.join(dir_processed_dataset, "ST_data_emb"),
-        "batch_size": 128,
+        "batch_size": 64,
         "epochs": 1, # 1200,
         "num_workers": 0,
         "alpha": None,

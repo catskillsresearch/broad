@@ -33,6 +33,6 @@ class TrainGAN(BaseTask):
 if __name__=="__main__":
     from get_paths import get_paths
     (data_directory_path, model_directory_path) = get_paths()
-    tasks = [TrainGAN(data_directory_path=data_directory_path,model_directory_path=model_directory_path)]
-    generate_mermaid_rules(tasks[0], 'trainreg.mmd')
-    luigi.build(tasks, local_scheduler=True)
+    task = TrainGAN(data_directory_path=data_directory_path,model_directory_path=model_directory_path)
+    generate_mermaid_rules(task, 'trainreg.mmd')
+    luigi.build([task], local_scheduler=True)
