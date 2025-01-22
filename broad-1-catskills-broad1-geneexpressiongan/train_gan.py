@@ -19,8 +19,9 @@ def train_gan(config):
     X_train = assets['img']
     y_train = load_adata(config.all_h5ad_balanced_train_fn, normalize=config.normalize).values
     #debug
-    X_train = X_train[0:config.batch_size]
-    y_train = y_train[0:config.batch_size]
+    if 0:
+        X_train = X_train[0:config.batch_size]
+        y_train = y_train[0:config.batch_size]
     
     # Load test
     assets, _ = read_assets_from_h5(config.all_h5_balanced_test_fn)
@@ -31,7 +32,6 @@ def train_gan(config):
     yhat_test = gan.predict(X_test)
     
     # Compute the evaluation metrics using the test data and predictions
-    
     with open(config.gene_list, 'r') as f:
         genes = json.load(f)['genes']
     results = compute_metrics(y_test, yhat_test, genes=genes)

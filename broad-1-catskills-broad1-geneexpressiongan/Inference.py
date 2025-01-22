@@ -2,6 +2,7 @@ import os, luigi
 from omegaconf import OmegaConf
 import pandas as pd
 from PreprocessData import PreprocessData
+from CreateGeneList import CreateGeneList
 from make_predictions import make_predictions
 from BaseTask import BaseTask
 
@@ -12,10 +13,13 @@ class Inference(BaseTask):
     name_data = luigi.Parameter()
     
     def requires(self):
-        return PreprocessData(data_file_path=self.data_file_path,
-                              data_directory_path=self.data_directory_path, 
-                              model_directory_path=self.model_directory_path,
-                              name_data=self.name_data)
+        return {'patches_file': 
+                    PreprocessData(data_file_path=self.data_file_path,
+                                   data_directory_path=self.data_directory_path, 
+                                   model_directory_path=self.model_directory_path,
+                                   name_data=self.name_data),
+                'gene_list': CreateGeneList(data_directory_path=self.data_directory_path,
+                                   model_directory_path=self.model_directory_path)}
 
     def output(self):
         return luigi.LocalTarget(f"{self.model_directory_path}/{self.name_data}_predictions.csv")

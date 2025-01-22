@@ -15,10 +15,10 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
     gan = GeneExpressionGAN.load_for_prediction(model_directory_path).to(device)   
     assets, _ = read_assets_from_h5(patches_file)
     X = assets['img']
-    cellids = [int(str(x).split('_')[-1][1:-1]) for x in assets['barcode'].T[0]]
+    cell_ids = [int(str(x).split('_')[-1].replace("'", '').replace('x', '').replace('b','')) for x in assets['barcode'].T[0]]
     
     # Define batch size
-    batch_size = 31822
+    batch_size = 31822*4
     
     # Calculate the number of full batches and the size of the last batch
     num_full_batches = len(X) // batch_size
@@ -40,10 +40,13 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
         batch = X[start_idx:]
         batch_prediction = gan.predict(batch)
         batched_predictions.append(batch_prediction)
-    
+        
+    # Gene names
+    with open(config.gene_list, 'r') as f:
+        gene_names = json.load(f)['genes']
+        
     # Combine all batch predictions
     prediction = np.vstack(batched_predictions)
-    
     prediction = np.maximum(prediction, 0.0)  # Replace negative values with 0
     prediction = np.round(prediction, 2)
     prediction = pd.DataFrame(prediction, index=cell_ids, columns=gene_names)
