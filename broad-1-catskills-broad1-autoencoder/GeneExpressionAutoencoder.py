@@ -1,4 +1,4 @@
-import torch, os, math, timm
+import torch
 import torch.nn as nn
 import torch.optim as optim
 from tqdm.auto import tqdm
@@ -6,6 +6,11 @@ import numpy as np
 from torchvision import transforms
 import torchvision.transforms.functional as TF
 import torch.nn.functional as F
+import os
+import math
+import timm
+from torch.utils.tensorboard import SummaryWriter
+import gc
 
 class AnyEncoder(nn.Module):
     def __init__(self, weights_root, weights_path=None, **build_kwargs):
@@ -13,6 +18,7 @@ class AnyEncoder(nn.Module):
         self.weights_root = weights_root
         self.weights_path = weights_path
         self.model, self.eval_transforms, self.precision = self._build(weights_root, weights_path, **build_kwargs)
+        self._freeze_layers()
 
     def _build(
         self,
@@ -22,7 +28,7 @@ class AnyEncoder(nn.Module):
         pool=True
     ):
         model_name = weights_root.split('.')[0]
-        pretrained = False # weights_root.endswith('.tv_in1k')
+        pretrained = False
 
         if pretrained:
             print(f"Loading pretrained {model_name} from internet")
@@ -40,25 +46,23 @@ class AnyEncoder(nn.Module):
             print(f"\n!!! WARNING: The specified weights file '{weights_path}' does not exist. The model will be initialized with random weights.\n")
 
         def input_transform(x):
-            # Convert NumPy array to a PyTorch tensor if it's a NumPy array
             if isinstance(x, np.ndarray):
-                x = torch.tensor(x, dtype=torch.float32)  # Ensure it's a float tensor
+                x = torch.tensor(x, dtype=torch.float32)
 
-            # Check if the shape is correct before reshaping
             if x.shape != (32, 32, 3):
                 raise ValueError(f"Expected shape (32, 32, 3), but got {x.shape}")
 
-            x = x.permute(2, 0, 1)  # Change shape from (H, W, C) to (C, H, W)
+            x = x.permute(2, 0, 1)
             x = TF.normalize(x, mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
 
-            expected_size = model.default_cfg['input_size'][1]  # Assuming square input
+            expected_size = model.default_cfg['input_size'][1]
             if expected_size != 32:
-                x = TF.resize(x.unsqueeze(0), (expected_size, expected_size)).squeeze(0)  # Add batch dimension for resizing
+                x = TF.resize(x.unsqueeze(0), (expected_size, expected_size)).squeeze(0)
             
             return x
 
         eval_transform = transforms.Compose([input_transform])
-        precision = torch.float32
+        precision = torch.float16
 
         if pool:
             self.pool = nn.AdaptiveAvgPool2d(1)
@@ -66,6 +70,12 @@ class AnyEncoder(nn.Module):
             self.pool = None
 
         return model, eval_transform, precision
+
+    def _freeze_layers(self):
+        # Freeze the first 4 blocks of MobileNetV2
+        for name, param in self.model.named_parameters():
+            if 'blocks.4' not in name and 'blocks.5' not in name and 'blocks.6' not in name:
+                param.requires_grad = False
 
     def forward(self, x):
         out = self.forward_features(x)
@@ -76,7 +86,7 @@ class AnyEncoder(nn.Module):
     def forward_features(self, x):
         out = self.model(x)
         if isinstance(out, (list, tuple)):
-            out = out[-1]  # Take the last feature map if multiple are returned
+            out = out[-1]
         return out
 
 class ResidualBlock1D(nn.Module):
@@ -123,7 +133,7 @@ class ResNetDecoder(nn.Module):
 
     def forward(self, x):
         x = self.input_proj(x)
-        x = x.unsqueeze(1)  # Add channel dimension
+        x = x.unsqueeze(1)
         x = F.relu(self.bn1(self.conv1(x)))
         x = self.layer1(x)
         x = self.layer2(x)
@@ -149,43 +159,68 @@ class GeneExpressionAutoencoder(nn.Module):
         gene_expression = self.decoder(encoded_features)
         return gene_expression
 
-    def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001):
+    def fit_batch(self, X_train, y_train, batch_size, epoch, batch_idx):
+        i_from = batch_idx * batch_size
+        i_to = min((batch_idx + 1) * batch_size, len(X_train))
+        
+        X_batch = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_train[i_from:i_to]).to(self.device, dtype=torch.float32))
+        y_batch = torch.from_numpy(y_train[i_from:i_to]).to(self.device, dtype=torch.float32)
+        
+        self.optimizer.zero_grad()
+        
+        with torch.cuda.amp.autocast():
+            yhat_batch = self(X_batch)
+            loss = self.euclidean_loss(yhat_batch, y_batch).mean()
+        
+        self.scaler.scale(loss).backward()
+        self.scaler.step(self.optimizer)
+        self.scaler.update()
+        
+        self.total_loss += loss.item()
+        print(f"Batch [{epoch+1}/{self.num_epochs}.{batch_idx} Euclidean Distance: {float(loss):.6f}")
+
+    def fit_epoch(self, X_train, y_train, batch_size, epoch):
+        self.total_loss = 0
+        for batch_idx in tqdm(range(self.num_batches), desc="Batches", leave=False):
+            self.fit_batch(X_train, y_train, batch_size, epoch, batch_idx)
+            #print("Batch GC")
+            gc.collect()
+            torch.cuda.empty_cache()
+        #print("Epoch GC")
+        gc.collect()
+        torch.cuda.empty_cache()
+        
+        avg_loss = self.total_loss / self.num_batches
+        self.scheduler.step(avg_loss)
+        
+        self.writer.add_scalar('Loss/train', avg_loss, epoch)
+        self.writer.add_scalar('LearningRate', self.optimizer.param_groups[0]['lr'], epoch)
+        
+        print(f"Epoch [{epoch+1}/{self.num_epochs}], Average Euclidean Distance: {avg_loss:.6f}")
+        
+    def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
 
-        if 0: # debug
-            batch_size = 32
-            X_train = X_train[0:20*batch_size]
-            y_train = y_train[0:20*batch_size]
-            epochs = 1
-        with torch.amp.autocast('cuda', dtype=self.encoder.precision):
-            optimizer = optim.Adam(self.parameters(), lr=lr)
-            scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, 'min', patience=10, factor=0.5)
-            euclidean_loss = nn.PairwiseDistance(p=2)
-            
-            num_batches = math.ceil(len(X_train) / batch_size)
-            print("num_batches = ", num_batches)
-            
-            for epoch in tqdm(range(num_epochs), desc="Epochs"):
-                total_loss = 0
-                for batch_idx in tqdm(range(num_batches), desc="Batches", leave=False):
+        self.scaler = torch.cuda.amp.GradScaler()
+        self.optimizer = optim.Adam(self.parameters(), lr=lr)
+        self.scheduler = optim.lr_scheduler.ReduceLROnPlateau(self.optimizer, 'min', patience=10, factor=0.5)
+        self.euclidean_loss = nn.PairwiseDistance(p=2)
+        self.num_epochs = num_epochs
         
-                    i_from = batch_idx * batch_size
-                    i_to = (batch_idx + 1) * batch_size
-                    
-                    X_batch = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_train[i_from:i_to]).to(self.device, dtype=torch.float32))
-                    y_batch = torch.from_numpy(y_train[i_from:i_to]).to(self.device, dtype=torch.float32)
-                    optimizer.zero_grad()
-                    yhat_batch = self(X_batch)
-                    loss = euclidean_loss(yhat_batch, y_batch).mean()
-                    loss.backward()
-                    optimizer.step()
-                    total_loss += loss.item()
-                    print(f"Epoch [{epoch+1}/{num_epochs}], Batch {batch_idx} Euclidean Distance: {float(loss):.6f}")
-                avg_loss = total_loss / num_batches
-                scheduler.step(avg_loss)
-                
-                print(f"Epoch [{epoch+1}/{num_epochs}], Average Euclidean Distance: {avg_loss:.6f}")
+        self.writer = SummaryWriter(log_dir)
+        
+        self.num_batches = math.ceil(len(X_train) / batch_size)
+        print("num_batches = ", self.num_batches)
+        
+        for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
+            self.fit_epoch(X_train, y_train, batch_size, epoch)
+        
+        self.writer.close()
+
+        #print("Fit GC")
+        gc.collect()
+        torch.cuda.empty_cache()
 
     def predict(self, X_train, batch_size=128):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -198,17 +233,13 @@ class GeneExpressionAutoencoder(nn.Module):
                 X_batch = X_train[i:i+batch_size]
                 X_batch_tensor = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_batch).to(self.device, dtype=torch.float32))
                 
-                with torch.amp.autocast('cuda', dtype=self.encoder.precision):
+                with torch.cuda.amp.autocast():
                     yhat_batch = self(X_batch_tensor)
                 
                 y_pred.append(yhat_batch.cpu().numpy())
         
         self.train()
         return np.concatenate(y_pred, axis=0)
-
-    def set_encoder_trainable(self, trainable):
-        for param in self.encoder.parameters():
-            param.requires_grad = trainable
 
     def save_weights(self, save_dir):
         if not os.path.exists(save_dir):
