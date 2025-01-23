@@ -16,6 +16,8 @@ def config_yaml_mk(
     fns = glob(f'{data_directory_path}/*.zarr')
     # Training parameters
     args_dict = {
+        "batch_size": 185,  # Fits on T4
+        "epochs": 1, # 1200,
         'data_directory_path': data_directory_path,
         'model_directory_path': model_directory_path,     
         "encoder_name": encoder_name,
@@ -30,8 +32,6 @@ def config_yaml_mk(
         "overwrite": True,
         "dir_dataset": dir_processed_dataset,
         "embed_dataroot": os.path.join(dir_processed_dataset, "ST_data_emb"),
-        "batch_size": 185,  # Fits on T4
-        "epochs": 20, # 1200,
         "num_workers": 0,
         "alpha": None,
         "normalize": False,
