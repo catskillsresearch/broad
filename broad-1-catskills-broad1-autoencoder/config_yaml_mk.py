@@ -31,7 +31,7 @@ def config_yaml_mk(
         "dir_dataset": dir_processed_dataset,
         "embed_dataroot": os.path.join(dir_processed_dataset, "ST_data_emb"),
         "batch_size": 185,  # Fits on T4
-        "epochs": 20, # 1200,
+        "epochs": 1, # 20, # 1200,
         "num_workers": 0,
         "alpha": None,
         "normalize": False,

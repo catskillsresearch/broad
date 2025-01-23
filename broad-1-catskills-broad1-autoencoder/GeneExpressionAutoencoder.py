@@ -1,10 +1,10 @@
-import torch
+import torch, os, math
 import torch.nn as nn
 import torch.optim as optim
 from tqdm.auto import tqdm
 import numpy as np
-import math
-import os
+from AnyEncoder import AnyEncoder
+from ResNetDecoder import ResNetDecoder
 
 class GeneExpressionAutoencoder(nn.Module):
     def __init__(self, 
@@ -24,38 +24,40 @@ class GeneExpressionAutoencoder(nn.Module):
     def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
-        
-        optimizer = optim.Adam(self.parameters(), lr=lr)
-        scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, 'min', patience=10, factor=0.5)
-        euclidean_loss = nn.PairwiseDistance(p=2)
-        
-        num_batches = math.ceil(len(X_train) / batch_size)
-        
-        for epoch in tqdm(range(num_epochs), desc="Epochs"):
-            total_loss = 0
+
+        if 1: # debug
+            batch_size = 16
+            X_train = X_train[0:20*batch_size]
+            y_train = y_train[0:20*batch_size]
+            epochs = 1
+        with torch.amp.autocast('cuda', dtype=self.encoder.precision):
+            optimizer = optim.Adam(self.parameters(), lr=lr)
+            scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, 'min', patience=10, factor=0.5)
+            euclidean_loss = nn.PairwiseDistance(p=2)
             
-            for batch_idx in tqdm(range(num_batches), desc="Batches", leave=False):
-                i_from = batch_idx * batch_size
-                i_to = (batch_idx + 1) * batch_size
-                
-                X_batch = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_train[i_from:i_to]).to(self.device, dtype=torch.float32))
-                y_batch = torch.from_numpy(y_train[i_from:i_to]).to(self.device, dtype=torch.float32)
-                
-                optimizer.zero_grad()
-                
-                with torch.amp.autocast('cuda', dtype=self.encoder.precision):
+            num_batches = math.ceil(len(X_train) / batch_size)
+            print("num_batches = ", num_batches)
+            
+            for epoch in tqdm(range(num_epochs), desc="Epochs"):
+                total_loss = 0
+                for batch_idx in tqdm(range(num_batches), desc="Batches", leave=False):
+        
+                    i_from = batch_idx * batch_size
+                    i_to = (batch_idx + 1) * batch_size
+                    
+                    X_batch = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_train[i_from:i_to]).to(self.device, dtype=torch.float32))
+                    y_batch = torch.from_numpy(y_train[i_from:i_to]).to(self.device, dtype=torch.float32)
+                    optimizer.zero_grad()
                     yhat_batch = self(X_batch)
                     loss = euclidean_loss(yhat_batch, y_batch).mean()
+                    loss.backward()
+                    optimizer.step()
+                    total_loss += loss.item()
+                    print(f"Epoch [{epoch+1}/{num_epochs}], Batch {batch_idx} Euclidean Distance: {float(loss):.6f}")
+                avg_loss = total_loss / num_batches
+                scheduler.step(avg_loss)
                 
-                loss.backward()
-                optimizer.step()
-                
-                total_loss += loss.item()
-            
-            avg_loss = total_loss / num_batches
-            scheduler.step(avg_loss)
-            
-            print(f"Epoch [{epoch+1}/{num_epochs}], Average Euclidean Distance: {avg_loss:.6f}")
+                print(f"Epoch [{epoch+1}/{num_epochs}], Average Euclidean Distance: {avg_loss:.6f}")
 
     def predict(self, X_train, batch_size=128):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
