@@ -1,16 +1,16 @@
 import json, torch
 from omegaconf import OmegaConf
-from GeneExpressionGAN import GeneExpressionGAN
+from GeneExpressionAutoencoder import GeneExpressionAutoencoder
 from read_assets_from_h5 import read_assets_from_h5
 from load_adata import load_adata
 from compute_metrics import compute_metrics
 from visualize_task_graph import generate_mermaid_rules
 from pp import pp
 
-def train_gan(config):
+def train_autoencoder(config):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(config.seed);
-    gan = GeneExpressionGAN()
+    gan = GeneExpressionAutoencoder()
     gan.train()
     gan.to(device);
     
@@ -18,10 +18,6 @@ def train_gan(config):
     assets, _ = read_assets_from_h5(config.all_h5_balanced_train_fn)
     X_train = assets['img']
     y_train = load_adata(config.all_h5ad_balanced_train_fn, normalize=config.normalize).values
-    #debug
-    if 0:
-        X_train = X_train[0:config.batch_size]
-        y_train = y_train[0:config.batch_size]
     
     # Load test
     assets, _ = read_assets_from_h5(config.all_h5_balanced_test_fn)

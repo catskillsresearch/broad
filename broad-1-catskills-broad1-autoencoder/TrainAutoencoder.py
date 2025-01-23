@@ -1,12 +1,12 @@
 import luigi, os
 from omegaconf import OmegaConf
 from BaseTask import BaseTask
-from train_gan import train_gan
+from train_autoencoder import train_autoencoder
 from visualize_task_graph import generate_mermaid_rules
 from CreateGeneList import CreateGeneList
 from CreateTrainTestFiles import CreateTrainTestFiles
 
-class TrainGAN(BaseTask):
+class TrainAutoencoder(BaseTask):
 
     data_directory_path = luigi.Parameter()
     model_directory_path = luigi.Parameter()
@@ -27,11 +27,11 @@ class TrainGAN(BaseTask):
     def run(self):
         config = self.get_config()
         conf = OmegaConf.create(config)
-        train_gan(conf)
+        train_autoencoder(conf)
 
 if __name__=="__main__":
     from get_paths import get_paths
     (data_directory_path, model_directory_path) = get_paths()
-    task = TrainGAN(data_directory_path=data_directory_path,model_directory_path=model_directory_path)
+    task = TrainAutoencoder(data_directory_path=data_directory_path,model_directory_path=model_directory_path)
     generate_mermaid_rules(task, 'trainreg.mmd')
     luigi.build([task], local_scheduler=True)

@@ -1,7 +1,7 @@
 import os, luigi
 from omegaconf import OmegaConf
 import pandas as pd
-from TrainGAN import TrainGAN
+from TrainAutoencoder import TrainAutoencoder
 from BaseTask import BaseTask
 
 class PreprocessData(BaseTask):
@@ -11,7 +11,7 @@ class PreprocessData(BaseTask):
     name_data = luigi.Parameter()
 
     def requires(self):
-        return TrainGAN(data_directory_path=self.data_directory_path,
+        return TrainAutoencoder(data_directory_path=self.data_directory_path,
                         model_directory_path=self.model_directory_path)
         
     def output(self):
