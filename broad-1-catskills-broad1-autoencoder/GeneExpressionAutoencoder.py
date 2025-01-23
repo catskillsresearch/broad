@@ -25,8 +25,8 @@ class GeneExpressionAutoencoder(nn.Module):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
 
-        if 1: # debug
-            batch_size = 16
+        if 0: # debug
+            batch_size = 32
             X_train = X_train[0:20*batch_size]
             y_train = y_train[0:20*batch_size]
             epochs = 1
