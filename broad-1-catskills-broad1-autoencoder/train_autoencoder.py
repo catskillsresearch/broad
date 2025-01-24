@@ -18,7 +18,7 @@ def train_autoencoder(config):
     assets, _ = read_assets_from_h5(config.all_h5_balanced_train_fn)
     X_train = assets['img']
     y_train = load_adata(config.all_h5ad_balanced_train_fn, normalize=config.normalize).values
-    debug = True
+    debug = False
     if debug:
         config.epochs = 1
         X_train = X_train[0:5*config.batch_size]

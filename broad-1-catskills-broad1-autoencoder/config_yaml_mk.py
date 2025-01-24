@@ -16,8 +16,8 @@ def config_yaml_mk(
     fns = glob(f'{data_directory_path}/*.zarr')
     # Training parameters
     args_dict = {
-        "batch_size": 185,  # Fits on T4
-        "epochs": 1, # 1200,
+        "batch_size": 1800,  # Fits on T4
+        "epochs": 100, # 1200,
         'data_directory_path': data_directory_path,
         'model_directory_path': model_directory_path,     
         "encoder_name": encoder_name,

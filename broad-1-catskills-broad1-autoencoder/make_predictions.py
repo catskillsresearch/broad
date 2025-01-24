@@ -16,31 +16,9 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
     assets, _ = read_assets_from_h5(patches_file)
     X = assets['img']
     cell_ids = [int(str(x).split('_')[-1].replace("'", '').replace('x', '').replace('b','')) for x in assets['barcode'].T[0]]
-    
-    # Define batch size
-    batch_size = 31822*4
-    
-    # Calculate the number of full batches and the size of the last batch
-    num_full_batches = len(X) // batch_size
-    last_batch_size = len(X) % batch_size
-    
-    batched_predictions = []
-    
-    # Process full batches
-    for i in tqdm(range(num_full_batches), total=num_full_batches):
-        start_idx = i * batch_size
-        end_idx = (i + 1) * batch_size
-        batch = X[start_idx:end_idx]
-        batch_prediction = gan.predict(batch)
-        batched_predictions.append(batch_prediction)
-    
-    # Process the last batch if it exists
-    if last_batch_size > 0:
-        start_idx = num_full_batches * batch_size
-        batch = X[start_idx:]
-        batch_prediction = gan.predict(batch)
-        batched_predictions.append(batch_prediction)
-        
+
+    batched_predictions = [gan.predict(batch_size = config.batch_size)]
+
     # Gene names
     with open(config.gene_list, 'r') as f:
         gene_names = json.load(f)['genes']
