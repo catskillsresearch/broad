@@ -31,7 +31,6 @@ def config_yaml_mk(
         "seed": 1,
         "overwrite": True,
         "dir_dataset": dir_processed_dataset,
-        "embed_dataroot": os.path.join(dir_processed_dataset, "ST_data_emb"),
         "num_workers": 0,
         "alpha": None,
         "normalize": False,

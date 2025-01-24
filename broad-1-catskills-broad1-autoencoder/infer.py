@@ -15,4 +15,4 @@ def infer(
 
 if __name__=="__main__":
     cwd = os.getcwd()
-    infer(f'{cwd}/data/UC1_NI.zarr', f'{cwd}/resources')
+    infer(f'{cwd}/data/UC6_I.zarr', f'{cwd}/resources')

@@ -17,7 +17,7 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
     X = assets['img']
     cell_ids = [int(str(x).split('_')[-1].replace("'", '').replace('x', '').replace('b','')) for x in assets['barcode'].T[0]]
 
-    batched_predictions = [gan.predict(X, batch_size = config.batch_size)]
+    batched_predictions = [gan.predict(X, batch_size = config.batch_size // 2)]
 
     # Gene names
     with open(config.gene_list, 'r') as f:
@@ -38,5 +38,4 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
 if __name__=="__main__":
     from omegaconf import OmegaConf
     config = OmegaConf.load('resources/config.yaml')
-    make_predictions (config, 'resources', 'resources/UC6_I_predictions.csv', 
-                      'resources/processed_dataset_test/ST_data_emb/UC6_I.h5', 'UC6_I')
+    make_predictions (config, 'resources', 'resources/UC6_I_predictions.csv', 'resources/processed_dataset_test/patches/UC6_I.h5', 'UC6_I')
