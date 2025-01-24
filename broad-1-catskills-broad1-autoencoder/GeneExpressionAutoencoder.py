@@ -273,15 +273,19 @@ class GeneExpressionAutoencoder(nn.Module):
         
         print(f"Model weights saved in {save_dir}")
 
-    def load_weights(self, load_dir, epoch):
-        self.load_state_dict(torch.load(os.path.join(load_dir, f'autoencoder_model_{epoch}.pt'), weights_only=True))
-        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, f'encoder_{epoch}.pt'), weights_only=True))
-        self.decoder.load_state_dict(torch.load(os.path.join(load_dir, f'decoder_{epoch}.pt'), weights_only=True))
+    def load_weights(self, load_dir, epoch = None):
+        if epoch is None:
+            extension = ''
+        else:
+            extension = f'{extension}'
+        self.load_state_dict(torch.load(os.path.join(load_dir, f'autoencoder_model{extension}.pt'), weights_only=True))
+        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, f'encoder{extension}.pt'), weights_only=True))
+        self.decoder.load_state_dict(torch.load(os.path.join(load_dir, f'decoder{extension}.pt'), weights_only=True))
         
         print(f"Model weights loaded from {load_dir}")
 
     @classmethod
-    def load_for_prediction(cls, load_dir, epoch, **kwargs):
+    def load_for_prediction(cls, load_dir, epoch = None, **kwargs):
         model = cls(**kwargs)
         model.load_weights(load_dir, epoch)
         model.eval()
