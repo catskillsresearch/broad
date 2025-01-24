@@ -6,12 +6,11 @@ import numpy as np
 from torchvision import transforms
 import torchvision.transforms.functional as TF
 import torch.nn.functional as F
-import os
-import math
-import timm
+import os, math, timm, gc
 from torch.utils.tensorboard import SummaryWriter
-import gc
 from torch.optim.lr_scheduler import CosineAnnealingWarmRestarts
+from sklearn.decomposition import PCA
+from pca_viz import pca_viz
 
 class AnyEncoder(nn.Module):
     def __init__(self, weights_root, weights_path=None, **build_kwargs):
@@ -182,7 +181,7 @@ class GeneExpressionAutoencoder(nn.Module):
         self.scaler.update()
         
         self.total_loss += loss.item()
-        print(f"Batch [{epoch+1}/{self.num_epochs}:{batch_idx} Euclidean Distance: {float(loss):.6f}")
+        print(f"Batch [{epoch+1}.{batch_idx}] Euclidean Distance: {float(loss):.6f}")
 
     def fit_epoch(self, X_train, y_train, batch_size, epoch):
         self.total_loss = 0
@@ -202,14 +201,31 @@ class GeneExpressionAutoencoder(nn.Module):
         self.writer.add_scalar('LearningRate', self.optimizer.param_groups[0]['lr'], epoch)
         
         print(f"Epoch [{epoch+1}/{self.num_epochs}], Average Euclidean Distance: {avg_loss:.6f}")
+        yhat_train = self.predict(X_train[self.subsample_indices])
+        yhat_pca = self.pca.transform(yhat_train)
+        pca_viz(self.y_pca, yhat_pca, epoch+1, avg_loss)
+        self.train()
         
     def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
+
+        # Set up epoch progress visualization
+        self.pca = PCA(n_components=2)
+        _ = self.pca.fit_transform(y_train)
+        # Randomly subsample indices for visualization
+        n_samples = 1000
+        self.subsample_indices = np.random.choice(range(y_train.shape[0]), size=n_samples, replace=False)
+        self.y_pca = self.pca.fit_transform(y_train[self.subsample_indices])
+
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
-
         self.scaler = torch.cuda.amp.GradScaler()
         self.optimizer = optim.Adam(self.parameters(), lr=lr)
-        self.scheduler = optim.lr_scheduler.ReduceLROnPlateau(self.optimizer, 'min', patience=10, factor=0.5)
+        
+        # Add Cosine Annealing with Warm Restarts scheduler
+        T_0 = 10  # Number of epochs before first restart
+        T_mult = 2  # Factor to increase T_0 after a restart
+        self.scheduler = CosineAnnealingWarmRestarts(self.optimizer, T_0=T_0, T_mult=T_mult)
+        
         self.euclidean_loss = nn.PairwiseDistance(p=2)
         self.num_epochs = num_epochs
         
@@ -220,10 +236,10 @@ class GeneExpressionAutoencoder(nn.Module):
         
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
             self.fit_epoch(X_train, y_train, batch_size, epoch)
+            self.scheduler.step()  # Step the scheduler at the end of each epoch
         
         self.writer.close()
 
-        #print("Fit GC")
         gc.collect()
         torch.cuda.empty_cache()
 
