@@ -205,6 +205,7 @@ class GeneExpressionAutoencoder(nn.Module):
         yhat_pca = self.pca.transform(yhat_train)
         pca_viz(self.y_pca, yhat_pca, epoch+1, avg_loss)
         self.train()
+        self.save_weights('resources', epoch+1)
         
     def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
 
@@ -262,26 +263,26 @@ class GeneExpressionAutoencoder(nn.Module):
         self.train()
         return np.concatenate(y_pred, axis=0)
 
-    def save_weights(self, save_dir):
+    def save_weights(self, save_dir, epoch):
         if not os.path.exists(save_dir):
             os.makedirs(save_dir)
         
-        torch.save(self.state_dict(), os.path.join(save_dir, 'autoencoder_model.pt'))
-        torch.save(self.encoder.state_dict(), os.path.join(save_dir, 'encoder.pt'))
-        torch.save(self.decoder.state_dict(), os.path.join(save_dir, 'decoder.pt'))
+        torch.save(self.state_dict(), os.path.join(save_dir, f'autoencoder_model_{epoch}.pt'))
+        torch.save(self.encoder.state_dict(), os.path.join(save_dir, f'encoder_{epoch}.pt'))
+        torch.save(self.decoder.state_dict(), os.path.join(save_dir, f'decoder_{epoch}.pt'))
         
         print(f"Model weights saved in {save_dir}")
 
-    def load_weights(self, load_dir):
-        self.load_state_dict(torch.load(os.path.join(load_dir, 'autoencoder_model.pt'), weights_only=True))
-        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, 'encoder.pt'), weights_only=True))
-        self.decoder.load_state_dict(torch.load(os.path.join(load_dir, 'decoder.pt'), weights_only=True))
+    def load_weights(self, load_dir, epoch):
+        self.load_state_dict(torch.load(os.path.join(load_dir, f'autoencoder_model_{epoch}.pt'), weights_only=True))
+        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, f'encoder_{epoch}.pt'), weights_only=True))
+        self.decoder.load_state_dict(torch.load(os.path.join(load_dir, f'decoder_{epoch}.pt'), weights_only=True))
         
         print(f"Model weights loaded from {load_dir}")
 
     @classmethod
-    def load_for_prediction(cls, load_dir, **kwargs):
+    def load_for_prediction(cls, load_dir, epoch, **kwargs):
         model = cls(**kwargs)
-        model.load_weights(load_dir)
+        model.load_weights(load_dir, epoch)
         model.eval()
         return model
