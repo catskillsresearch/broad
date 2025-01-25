@@ -18,3 +18,4 @@ tqdm==4.67.1
 luigi==3.6.0
 graphviz==0.20.3
 tensorboard
+torch_optimizer==0.3.0

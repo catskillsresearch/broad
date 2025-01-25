@@ -22,7 +22,7 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
     # Gene names
     with open(config.gene_list, 'r') as f:
         gene_names = json.load(f)['genes']
-        
+
     # Combine all batch predictions
     prediction = np.vstack(batched_predictions)
     prediction = np.maximum(prediction, 0.0)  # Replace negative values with 0

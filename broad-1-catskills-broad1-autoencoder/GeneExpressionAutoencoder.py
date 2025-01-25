@@ -10,7 +10,9 @@ import os, math, timm, gc
 from torch.utils.tensorboard import SummaryWriter
 from torch.optim.lr_scheduler import CosineAnnealingWarmRestarts
 from sklearn.decomposition import PCA
+from scipy.stats import pearsonr
 from pca_viz import pca_viz
+from torch_optimizer import Apollo
 
 class AnyEncoder(nn.Module):
     def __init__(self, weights_root, weights_path=None, **build_kwargs):
@@ -72,7 +74,6 @@ class AnyEncoder(nn.Module):
         return model, eval_transform, precision
 
     def _freeze_layers(self):
-        # Freeze the first 4 blocks of MobileNetV2
         for name, param in self.model.named_parameters():
             if 'blocks.4' not in name and 'blocks.5' not in name and 'blocks.6' not in name:
                 param.requires_grad = False
@@ -157,11 +158,24 @@ class GeneExpressionAutoencoder(nn.Module):
         super(GeneExpressionAutoencoder, self).__init__()
         self.encoder = AnyEncoder(weights_root=encoder_weights_root, weights_path=model_path)
         self.decoder = ResNetDecoder(input_dim=decoder_input_dim, output_dim=decoder_output_dim)
+        self.mse_loss = nn.MSELoss()
     
     def forward(self, x):
         encoded_features = self.encoder(x)
         gene_expression = self.decoder(encoded_features)
         return gene_expression
+
+    def pearson_correlation_loss(self, y_pred, y_true):
+        vx = y_pred - torch.mean(y_pred, dim=1, keepdim=True)
+        vy = y_true - torch.mean(y_true, dim=1, keepdim=True)
+        corr = torch.sum(vx * vy, dim=1) / (torch.sqrt(torch.sum(vx ** 2, dim=1)) * torch.sqrt(torch.sum(vy ** 2, dim=1)))
+        return 1 - torch.mean(corr)
+
+    def combined_loss(self, y_pred, y_true):  # Hyperparameter
+        self.mse = self.mse_loss(y_pred, y_true)
+        self.pearson_loss = self.pearson_correlation_loss(y_pred, y_true)
+        self.pearson_corr = 1 - self.pearson_loss
+        return (1 - self.alpha) * self.mse +  self.alpha * self.pearson_loss
 
     def fit_batch(self, X_train, y_train, batch_size, epoch, batch_idx):
         i_from = batch_idx * batch_size
@@ -172,47 +186,56 @@ class GeneExpressionAutoencoder(nn.Module):
         
         self.optimizer.zero_grad()
         
-        with torch.cuda.amp.autocast():
+        with torch.amp.autocast('cuda'):
             yhat_batch = self(X_batch)
-            loss = self.euclidean_loss(yhat_batch, y_batch).mean()
+            loss = self.combined_loss(yhat_batch, y_batch)
         
         self.scaler.scale(loss).backward()
         self.scaler.step(self.optimizer)
         self.scaler.update()
         
         self.total_loss += loss.item()
-        print(f"Batch [{epoch+1}.{batch_idx}] Euclidean Distance: {float(loss):.6f}")
+        self.total_corr += self.pearson_corr.item()
+        #print(f"Batch [{epoch+1}.{batch_idx}] Combined Loss: {float(loss):.6f}")
 
     def fit_epoch(self, X_train, y_train, batch_size, epoch):
         self.total_loss = 0
+        self.total_corr = 0
+        all_y_true = []
+        all_y_pred = []
         for batch_idx in tqdm(range(self.num_batches), desc="Batches", leave=False):
             self.fit_batch(X_train, y_train, batch_size, epoch, batch_idx)
-            #print("Batch GC")
+            with torch.no_grad():
+                X_batch = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_train[batch_idx*batch_size:(batch_idx+1)*batch_size]).to(self.device, dtype=torch.float32))
+                y_batch = y_train[batch_idx*batch_size:(batch_idx+1)*batch_size]
+
             gc.collect()
             torch.cuda.empty_cache()
-        #print("Epoch GC")
         gc.collect()
         torch.cuda.empty_cache()
-        
         avg_loss = self.total_loss / self.num_batches
+        avg_corr = self.total_corr / self.num_batches
         self.scheduler.step(avg_loss)
-        
+
+        pearson_loss = 1 - avg_corr
+        avg_mse = (avg_loss - self.alpha * pearson_loss) / (1 - self.alpha)
+               
         self.writer.add_scalar('Loss/train', avg_loss, epoch)
+        self.writer.add_scalar('Pearson/train', avg_corr, epoch)
+        self.writer.add_scalar('MSE/train', avg_mse, epoch)
         self.writer.add_scalar('LearningRate', self.optimizer.param_groups[0]['lr'], epoch)
         
-        print(f"Epoch [{epoch+1}/{self.num_epochs}], Average Euclidean Distance: {avg_loss:.6f}")
+        print(f"Epoch [{epoch+1}/{self.num_epochs}], Loss: {avg_loss:.6f}, Correlation: {avg_corr:.6f}, MSE: {avg_mse:.6f}")
         yhat_train = self.predict(X_train[self.subsample_indices])
         yhat_pca = self.pca.transform(yhat_train)
-        pca_viz(self.y_pca, yhat_pca, epoch+1, avg_loss)
-        self.train()
+        pca_viz(self.y_pca, yhat_pca, epoch+1, avg_corr, avg_loss, avg_mse)
         self.save_weights('resources', epoch+1)
         
-    def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
-
-        # Set up epoch progress visualization
+    def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, alpha = 0.5, log_dir='./logs'):
+        self.train()
+        self.alpha = alpha
         self.pca = PCA(n_components=2)
         _ = self.pca.fit_transform(y_train)
-        # Randomly subsample indices for visualization
         n_samples = 1000
         self.subsample_indices = np.random.choice(range(y_train.shape[0]), size=n_samples, replace=False)
         self.y_pca = self.pca.fit_transform(y_train[self.subsample_indices])
@@ -220,14 +243,26 @@ class GeneExpressionAutoencoder(nn.Module):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
         self.scaler = torch.cuda.amp.GradScaler()
-        self.optimizer = optim.Adam(self.parameters(), lr=lr)
-        
-        # Add Cosine Annealing with Warm Restarts scheduler
-        T_0 = 10  # Number of epochs before first restart
-        T_mult = 2  # Factor to increase T_0 after a restart
+
+        # Choice of optimizer is a hyperparameter
+        if 0:
+            self.optimizer = optim.Adam(self.parameters(), lr=lr)
+        else:
+            self.optimizer = Apollo(
+                    self.parameters(),
+                    lr=lr,
+                    beta=0.9,
+                    eps=1e-4,
+                    warmup=0,
+                    init_lr=0.01,
+                    weight_decay=0
+                )
+
+        # Choice of learning rate scheduler is a hyperparameter
+        T_0 = 10
+        T_mult = 2
         self.scheduler = CosineAnnealingWarmRestarts(self.optimizer, T_0=T_0, T_mult=T_mult)
         
-        self.euclidean_loss = nn.PairwiseDistance(p=2)
         self.num_epochs = num_epochs
         
         self.writer = SummaryWriter(log_dir)
@@ -237,7 +272,6 @@ class GeneExpressionAutoencoder(nn.Module):
         
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
             self.fit_epoch(X_train, y_train, batch_size, epoch)
-            self.scheduler.step()  # Step the scheduler at the end of each epoch
         
         self.writer.close()
 
@@ -255,9 +289,8 @@ class GeneExpressionAutoencoder(nn.Module):
                 X_batch = X_train[i:i+batch_size]
                 X_batch_tensor = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_batch).to(self.device, dtype=torch.float32))
                 
-                with torch.cuda.amp.autocast():
-                    yhat_batch = self(X_batch_tensor)
-                
+            with torch.amp.autocast('cuda'):
+                yhat_batch = self(X_batch_tensor)
                 y_pred.append(yhat_batch.cpu().numpy())
         
         self.train()
@@ -272,21 +305,21 @@ class GeneExpressionAutoencoder(nn.Module):
         torch.save(self.decoder.state_dict(), os.path.join(save_dir, f'decoder_{epoch}.pt'))
         
         print(f"Model weights saved in {save_dir}")
-
+    
     def load_weights(self, load_dir, epoch = None):
-        if epoch is None:
-            extension = ''
-        else:
-            extension = f'{extension}'
-        self.load_state_dict(torch.load(os.path.join(load_dir, f'autoencoder_model{extension}.pt'), weights_only=True))
-        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, f'encoder{extension}.pt'), weights_only=True))
-        self.decoder.load_state_dict(torch.load(os.path.join(load_dir, f'decoder{extension}.pt'), weights_only=True))
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        extension = f'_{epoch}' if epoch else ''
+        gan_fn, enc_fn, dec_fn = f'autoencoder_model{extension}.pt', f'encoder{extension}.pt',  f'decoder{extension}.pt'
+        self.load_state_dict(torch.load(os.path.join(load_dir, gan_fn), map_location=self.device)); print('loaded', gan_fn)
+        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, enc_fn), map_location=self.device)); print('loaded', enc_fn)
+        self.decoder.load_state_dict(torch.load(os.path.join(load_dir,dec_fn), map_location=self.device)); print('loaded', dec_fn)
         
         print(f"Model weights loaded from {load_dir}")
-
+    
     @classmethod
     def load_for_prediction(cls, load_dir, epoch = None, **kwargs):
         model = cls(**kwargs)
         model.load_weights(load_dir, epoch)
         model.eval()
         return model
+
