@@ -226,8 +226,10 @@ class GeneExpressionAutoencoder(nn.Module):
         self.writer.add_scalar('LearningRate', self.optimizer.param_groups[0]['lr'], epoch)
         
         print(f"Epoch [{epoch+1}/{self.num_epochs}], Loss: {avg_loss:.6f}, Correlation: {avg_corr:.6f}, MSE: {avg_mse:.6f}")
-        yhat_train = self.predict(X_train[self.subsample_indices])
-        yhat_pca = self.pca.transform(yhat_train)
+        X_train_subsample = X_train[self.subsample_indices]
+        yhat_train_subsample = self.predict(X_train_subsample, batch_size = batch_size)
+        self.train()
+        yhat_pca = self.pca.transform(yhat_train_subsample)
         pca_viz(self.y_pca, yhat_pca, epoch+1, avg_corr, avg_loss, avg_mse)
         self.save_weights('resources', epoch+1)
         
@@ -239,7 +241,6 @@ class GeneExpressionAutoencoder(nn.Module):
         n_samples = 1000
         self.subsample_indices = np.random.choice(range(y_train.shape[0]), size=n_samples, replace=False)
         self.y_pca = self.pca.fit_transform(y_train[self.subsample_indices])
-
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
         self.scaler = torch.cuda.amp.GradScaler()
@@ -278,23 +279,15 @@ class GeneExpressionAutoencoder(nn.Module):
         gc.collect()
         torch.cuda.empty_cache()
 
-    def predict(self, X_train, batch_size=128):
+    def predict(self, X_batch):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.eval()
         self.to(self.device)
-        y_pred = []
-        
         with torch.no_grad():
-            for i in range(0, len(X_train), batch_size):
-                X_batch = X_train[i:i+batch_size]
-                X_batch_tensor = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_batch).to(self.device, dtype=torch.float32))
-                
+            X_batch_tensor = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_batch).to(self.device, dtype=torch.float32))
             with torch.amp.autocast('cuda'):
                 yhat_batch = self(X_batch_tensor)
-                y_pred.append(yhat_batch.cpu().numpy())
-        
-        self.train()
-        return np.concatenate(y_pred, axis=0)
+        return yhat_batch.to('cpu').numpy()
 
     def save_weights(self, save_dir, epoch):
         if not os.path.exists(save_dir):
