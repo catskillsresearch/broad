@@ -227,7 +227,7 @@ class GeneExpressionAutoencoder(nn.Module):
         
         print(f"Epoch [{epoch+1}/{self.num_epochs}], Loss: {avg_loss:.6f}, Correlation: {avg_corr:.6f}, MSE: {avg_mse:.6f}")
         X_train_subsample = X_train[self.subsample_indices]
-        yhat_train_subsample = self.predict(X_train_subsample, batch_size = batch_size)
+        yhat_train_subsample = self.predict(X_train_subsample)
         self.train()
         yhat_pca = self.pca.transform(yhat_train_subsample)
         pca_viz(self.y_pca, yhat_pca, epoch+1, avg_corr, avg_loss, avg_mse)
