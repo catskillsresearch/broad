@@ -213,10 +213,12 @@ class GeneExpressionAutoencoder(nn.Module):
                 X_batch = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_train[batch_idx*batch_size:(batch_idx+1)*batch_size]).to(self.device, dtype=torch.float32))
                 y_batch = y_train[batch_idx*batch_size:(batch_idx+1)*batch_size]
 
+            if 0:
+                gc.collect()
+                torch.cuda.empty_cache()
+        if 0:
             gc.collect()
             torch.cuda.empty_cache()
-        gc.collect()
-        torch.cuda.empty_cache()
         avg_loss = self.total_loss / self.num_batches
         avg_corr = self.total_corr / self.num_batches
         self.scheduler.step(avg_loss)
@@ -282,8 +284,9 @@ class GeneExpressionAutoencoder(nn.Module):
         
         self.writer.close()
 
-        gc.collect()
-        torch.cuda.empty_cache()
+        if 0:
+            gc.collect()
+            torch.cuda.empty_cache()
 
     def predict(self, X_batch):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
