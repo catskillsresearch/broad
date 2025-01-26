@@ -196,8 +196,12 @@ class GeneExpressionAutoencoder(nn.Module):
         
         self.total_loss += loss.item()
         self.total_corr += self.pearson_corr.item()
-        #print(f"Batch [{epoch+1}.{batch_idx}] Combined Loss: {float(loss):.6f}")
-
+        Loss = float(loss.item())
+        Rho = float(self.pearson_corr.item())
+        Batch = epoch*batch_size + batch_idx
+        self.writer.add_scalar(f'{self.process}/batch/Loss', Loss, Batch)
+        self.writer.add_scalar(f'{self.process}/batch/Rho', Rho, Batch)
+        
     def fit_epoch(self, X_train, y_train, batch_size, epoch):
         self.total_loss = 0
         self.total_corr = 0
@@ -220,10 +224,10 @@ class GeneExpressionAutoencoder(nn.Module):
         pearson_loss = 1 - avg_corr
         avg_mse = (avg_loss - self.alpha * pearson_loss) / (1 - self.alpha)
                
-        self.writer.add_scalar('Loss/train', avg_loss, epoch)
-        self.writer.add_scalar('Pearson/train', avg_corr, epoch)
-        self.writer.add_scalar('MSE/train', avg_mse, epoch)
-        self.writer.add_scalar('LearningRate', self.optimizer.param_groups[0]['lr'], epoch)
+        self.writer.add_scalar(f'{self.process}/epoch/Loss', avg_loss, epoch)
+        self.writer.add_scalar(f'{self.process}/epoch/Pearson', avg_corr, epoch)
+        self.writer.add_scalar(f'{self.process}/epoch/MSE', avg_mse, epoch)
+        self.writer.add_scalar(f'{self.process}/epoch/LR', self.optimizer.param_groups[0]['lr'], epoch)
         
         print(f"Epoch [{epoch+1}/{self.num_epochs}], Loss: {avg_loss:.6f}, Correlation: {avg_corr:.6f}, MSE: {avg_mse:.6f}")
         X_train_subsample = X_train[self.subsample_indices]
@@ -234,11 +238,13 @@ class GeneExpressionAutoencoder(nn.Module):
         self.save_weights('resources', epoch+1)
         
     def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, alpha = 0.5, log_dir='./logs'):
+        self.process = str(os.getpid())
         self.train()
         self.alpha = alpha
         self.pca = PCA(n_components=2)
         _ = self.pca.fit_transform(y_train)
-        n_samples = 1000
+        print("y_train.shape", y_train.shape)
+        n_samples = min(1000, y_train.shape[0])
         self.subsample_indices = np.random.choice(range(y_train.shape[0]), size=n_samples, replace=False)
         self.y_pca = self.pca.fit_transform(y_train[self.subsample_indices])
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
