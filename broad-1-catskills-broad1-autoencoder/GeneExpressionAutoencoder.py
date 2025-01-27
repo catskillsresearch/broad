@@ -21,7 +21,7 @@ class AnyEncoder(nn.Module):
         self.weights_root = weights_root
         self.weights_path = weights_path
         self.model, self.eval_transforms, self.precision = self._build(weights_root, weights_path, **build_kwargs)
-        self._freeze_layers()
+        #self._freeze_layers()
 
     def _build(
         self,
@@ -74,10 +74,10 @@ class AnyEncoder(nn.Module):
 
         return model, eval_transform, precision
 
-    def _freeze_layers(self):
-        for name, param in self.model.named_parameters():
-            if 'blocks.3' not in name and 'blocks.4' not in name and 'blocks.5' not in name and 'blocks.6' not in name:
-                param.requires_grad = False
+#    def _freeze_layers(self):
+#        for name, param in self.model.named_parameters():
+#            if 'blocks.3' not in name and 'blocks.4' not in name and 'blocks.5' not in name and 'blocks.6' not in name:
+#                param.requires_grad = False
 
     def forward(self, x):
         out = self.forward_features(x)
