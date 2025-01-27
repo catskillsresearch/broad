@@ -13,6 +13,7 @@ from sklearn.decomposition import PCA
 from scipy.stats import pearsonr
 from pca_viz import pca_viz
 from torch_optimizer import Apollo
+from spearman_correlation import spearman_correlation_soft
 
 class AnyEncoder(nn.Module):
     def __init__(self, weights_root, weights_path=None, **build_kwargs):
@@ -164,12 +165,6 @@ class GeneExpressionAutoencoder(nn.Module):
         gene_expression = self.decoder(encoded_features)
         return gene_expression
 
-    def pearson_correlation_loss(self, y_pred, y_true):
-        vx = y_pred - torch.mean(y_pred, dim=1, keepdim=True)
-        vy = y_true - torch.mean(y_true, dim=1, keepdim=True)
-        corr = torch.sum(vx * vy, dim=1) / (torch.sqrt(torch.sum(vx ** 2, dim=1)) * torch.sqrt(torch.sum(vy ** 2, dim=1)))
-        return -torch.mean(corr)
-
     def fit_batch(self, X_train, y_train, batch_size, epoch, batch_idx):
         i_from = batch_idx * batch_size
         i_to = min((batch_idx + 1) * batch_size, len(X_train))
@@ -181,7 +176,7 @@ class GeneExpressionAutoencoder(nn.Module):
         
         with torch.amp.autocast('cuda'):
             yhat_batch = self(X_batch)
-            loss = self.pearson_correlation_loss(yhat_batch, y_batch)
+            loss = -spearman_correlation_soft(yhat_batch, y_batch).mean()
         
         self.scaler.scale(loss).backward()
         self.scaler.step(self.optimizer)
