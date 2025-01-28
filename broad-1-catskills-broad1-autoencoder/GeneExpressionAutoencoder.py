@@ -206,7 +206,7 @@ class GeneExpressionAutoencoder(nn.Module):
         loss_value = loss.item()
         del loss, yhat_batch
         torch.cuda.empty_cache()
-        self.writer.add_scalar(f'{self.process}/epoch/Correlation', -loss_value, self.epoch * self.batch_size + batch_idx)
+        self.writer.add_scalar(f'{self.process}/batch/Correlation', -loss_value, self.epoch * self.batch_size + batch_idx)
         self.writer.flush()
         return loss_value
 
@@ -234,9 +234,10 @@ class GeneExpressionAutoencoder(nn.Module):
         print(f"Epoch [{epoch+1}/{self.num_epochs}], Loss: {avg_loss:.6f}")
         
         # PCA visualization
-        yhat = self.pca.transform(self.predict(X_batch))
-        y = self.pca.transform(y_batch.to('cpu').numpy())
-        pca_viz(y, yhat, epoch+1, -avg_loss)
+        if epoch % 4 == 0:
+            yhat = self.pca.transform(self.predict(X_batch))
+            y = self.pca.transform(y_batch.to('cpu').numpy())
+            pca_viz(y, yhat, epoch+1, -avg_loss)
         
         return avg_loss
 
@@ -269,7 +270,8 @@ class GeneExpressionAutoencoder(nn.Module):
         
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
             avg_loss = self.fit_epoch(train_loader, epoch)
-            self.save_weights('resources', epoch+1)
+            if epoch % 4 == 0:
+                self.save_weights('resources', epoch+1)
         
         self.writer.close()
 
@@ -296,9 +298,10 @@ class GeneExpressionAutoencoder(nn.Module):
         # Move model back to GPU if needed
         self.to(self.device)
         
-        print(f"Model weights saved in {save_dir}")
+        print(f"[{epoch+1}] Model weights saved in {save_dir}")
     
     def load_weights(self, load_dir, epoch=None):
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         extension = f'_{epoch}' if epoch else ''
         gan_fn, enc_fn, dec_fn = f'autoencoder_model{extension}.pt', f'encoder{extension}.pt', f'decoder{extension}.pt'
         
