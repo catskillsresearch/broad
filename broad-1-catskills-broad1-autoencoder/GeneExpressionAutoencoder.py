@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.optim as optim
+from torch.utils.data import DataLoader, TensorDataset
 from tqdm.auto import tqdm
 import numpy as np
 from torchvision import transforms
@@ -8,12 +9,44 @@ import torchvision.transforms.functional as TF
 import torch.nn.functional as F
 import os, math, timm, gc
 from torch.utils.tensorboard import SummaryWriter
-from torch.optim.lr_scheduler import ReduceLROnPlateau
 from sklearn.decomposition import PCA
 from scipy.stats import pearsonr
 from pca_viz import pca_viz
-from torch_optimizer import Apollo
 from spearman_correlation import spearman_correlation_soft
+
+class CustomDataset(torch.utils.data.Dataset):
+    def __init__(self, X, y, transform):
+        self.X = X
+        self.y = y
+        self.transform = transform
+
+    def __len__(self):
+        return len(self.X)
+
+    def __getitem__(self, idx):
+        x = self.X[idx]
+        y = self.y[idx]
+        if self.transform:
+            x = self.transform(x)
+        return x, y
+
+class REXScheduler:
+    def __init__(self, optimizer, initial_lr, final_lr, total_steps):
+        self.optimizer = optimizer
+        self.initial_lr = initial_lr
+        self.final_lr = final_lr
+        self.total_steps = total_steps
+        self.current_step = 0
+
+    def step(self):
+        self.current_step += 1
+        progress = self.current_step / self.total_steps
+        lr = self.initial_lr * (self.final_lr / self.initial_lr) ** progress
+        for param_group in self.optimizer.param_groups:
+            param_group['lr'] = lr
+
+    def get_last_lr(self):
+        return [group['lr'] for group in self.optimizer.param_groups]
 
 class AnyEncoder(nn.Module):
     def __init__(self, weights_root, weights_path=None, **build_kwargs):
@@ -21,7 +54,6 @@ class AnyEncoder(nn.Module):
         self.weights_root = weights_root
         self.weights_path = weights_path
         self.model, self.eval_transforms, self.precision = self._build(weights_root, weights_path, **build_kwargs)
-        #self._freeze_layers()
 
     def _build(
         self,
@@ -73,11 +105,6 @@ class AnyEncoder(nn.Module):
             self.pool = None
 
         return model, eval_transform, precision
-
-#    def _freeze_layers(self):
-#        for name, param in self.model.named_parameters():
-#            if 'blocks.3' not in name and 'blocks.4' not in name and 'blocks.5' not in name and 'blocks.6' not in name:
-#                param.requires_grad = False
 
     def forward(self, x):
         out = self.forward_features(x)
@@ -165,13 +192,7 @@ class GeneExpressionAutoencoder(nn.Module):
         gene_expression = self.decoder(encoded_features)
         return gene_expression
 
-    def fit_batch(self, X_train, y_train, batch_size, epoch, batch_idx):
-        i_from = batch_idx * batch_size
-        i_to = min((batch_idx + 1) * batch_size, len(X_train))
-        
-        X_batch = torch.func.vmap(self.encoder.eval_transforms)(torch.from_numpy(X_train[i_from:i_to]).to(self.device, dtype=torch.float32))
-        y_batch = torch.from_numpy(y_train[i_from:i_to]).to(self.device, dtype=torch.float32)
-        
+    def fit_batch(self, X_batch, y_batch):
         self.optimizer.zero_grad()
         
         with torch.amp.autocast('cuda'):
@@ -179,42 +200,41 @@ class GeneExpressionAutoencoder(nn.Module):
             loss = -spearman_correlation_soft(yhat_batch, y_batch).mean()
         
         self.scaler.scale(loss).backward()
+        
+        # Gradient clipping
+        self.scaler.unscale_(self.optimizer)
+        torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=1.0)
+        
         self.scaler.step(self.optimizer)
         self.scaler.update()
         
-        self.total_loss += loss.item()
-        Loss = float(loss.item())
-        Batch = epoch*batch_size + batch_idx
-        self.writer.add_scalar(f'{self.process}/batch/Correlation', -Loss, Batch)
-        self.writer.flush()
+        return loss.item()
         
-    def fit_epoch(self, X_train, y_train, batch_size, epoch):
-        self.total_loss = 0
+    def fit_epoch(self, train_loader, epoch):
+        self.train()
+        total_loss = 0
         
-        # Shuffle the training data
-        shuffle_indices = np.random.permutation(len(X_train))
-        X_train_shuffled = X_train[shuffle_indices]
-        y_train_shuffled = y_train[shuffle_indices]
+        for batch_idx, (X_batch, y_batch) in enumerate(tqdm(train_loader, desc="Batches", leave=False)):
+            X_batch = X_batch.to(self.device)
+            y_batch = y_batch.to(self.device)
+            
+            loss = self.fit_batch(X_batch, y_batch)
+            total_loss += loss
+            
+            Batch = epoch * len(train_loader) + batch_idx
+            self.writer.add_scalar(f'{self.process}/batch/Correlation', -loss, Batch)
         
-        for batch_idx in tqdm(range(self.num_batches), desc="Batches", leave=False):
-            self.fit_batch(X_train_shuffled, y_train_shuffled, batch_size, epoch, batch_idx)
-        
-        avg_loss = self.total_loss / self.num_batches
-        self.scheduler.step(avg_loss)
+        avg_loss = total_loss / len(train_loader)
+        self.scheduler.step()
         
         self.writer.add_scalar(f'{self.process}/epoch/Correlation', -avg_loss, epoch)
-        self.writer.add_scalar(f'{self.process}/epoch/LR', self.optimizer.param_groups[0]['lr'], epoch)
+        self.writer.add_scalar(f'{self.process}/epoch/LR', self.scheduler.get_last_lr()[0], epoch)
         self.writer.flush()
         print(f"Epoch [{epoch+1}/{self.num_epochs}], Loss: {avg_loss:.6f}")
-        X_train_subsample = X_train[self.subsample_indices]
-        yhat_train_subsample = self.predict(X_train_subsample)
-        self.train()
-        yhat_pca = self.pca.transform(yhat_train_subsample)
-        pca_viz(self.y_pca, yhat_pca, epoch+1, -avg_loss)
-        self.save_weights('resources', epoch+1)
-
         
-    def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.0001, log_dir='./logs'):
+        return avg_loss
+        
+    def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
         self.process = str(os.getpid())
         self.train()
         self.pca = PCA(n_components=2)
@@ -227,27 +247,30 @@ class GeneExpressionAutoencoder(nn.Module):
         self.to(self.device)
         self.scaler = torch.cuda.amp.GradScaler()
 
-        self.optimizer = Apollo(
-            self.parameters(),
-            lr=lr,
-            beta=0.9,
-            eps=1e-4,
-            warmup=0,
-            init_lr=0.01,
-            weight_decay=0
-        )
+        self.optimizer = optim.Adam(self.parameters(), lr=lr)
 
-        self.scheduler = ReduceLROnPlateau(self.optimizer, mode='min', factor=0.5, patience=5, verbose=True)
+        # Create train loader
+        train_dataset = CustomDataset(X_train, y_train, transform=self.encoder.eval_transforms)
+        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=4, pin_memory=True)
+
+        # REX Scheduler
+        total_steps = num_epochs * len(train_loader)
+        self.scheduler = REXScheduler(self.optimizer, initial_lr=lr, final_lr=lr*0.01, total_steps=total_steps)
         
         self.num_epochs = num_epochs
         
         self.writer = SummaryWriter(log_dir)
         
-        self.num_batches = math.ceil(len(X_train) / batch_size)
-        print("num_batches = ", self.num_batches)
-        
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
-            self.fit_epoch(X_train, y_train, batch_size, epoch)
+            avg_loss = self.fit_epoch(train_loader, epoch)
+            
+            # Subsample evaluation
+            X_train_subsample = X_train[self.subsample_indices]
+            yhat_train_subsample = self.predict(X_train_subsample)
+            yhat_pca = self.pca.transform(yhat_train_subsample)
+            pca_viz(self.y_pca, yhat_pca, epoch+1, -avg_loss)
+            
+            self.save_weights('resources', epoch+1)
         
         self.writer.close()
 
