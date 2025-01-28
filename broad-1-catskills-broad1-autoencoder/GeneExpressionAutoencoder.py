@@ -191,6 +191,7 @@ class GeneExpressionAutoencoder(nn.Module):
         return gene_expression
         
     def fit_batch(self, X_batch, y_batch, batch_idx):
+        self.batch_step += 1
         self.optimizer.zero_grad()
         
         with torch.amp.autocast('cuda'):
@@ -206,7 +207,7 @@ class GeneExpressionAutoencoder(nn.Module):
         loss_value = loss.item()
         del loss, yhat_batch
         torch.cuda.empty_cache()
-        self.writer.add_scalar(f'{self.process}/batch/Correlation', -loss_value, self.epoch * self.batch_size + batch_idx)
+        self.writer.add_scalar(f'{self.process}/batch/Correlation', -loss_value, self.batch_step)
         self.writer.flush()
         return loss_value
 
@@ -244,6 +245,7 @@ class GeneExpressionAutoencoder(nn.Module):
         
     def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
         self.batch_size = batch_size
+        self.batch_step = 0
         self.process = str(os.getpid())
         self.train()
         self.pca = PCA(n_components=2)
@@ -281,8 +283,15 @@ class GeneExpressionAutoencoder(nn.Module):
         self.to(self.device)
         with torch.no_grad():
             with torch.amp.autocast('cuda'):
+                # Ensure X_batch has the correct shape (B, C, H, W)
+                if X_batch.dim() == 4 and X_batch.shape[1] != 3:
+                    X_batch = X_batch.permute(0, 3, 1, 2)
+                elif X_batch.dim() == 3:
+                    X_batch = X_batch.unsqueeze(1)
+                X_batch = X_batch.to(self.device).float()
                 yhat_batch = self(X_batch)
         return yhat_batch.to('cpu').numpy()
+
 
     def save_weights(self, save_dir, epoch):
         if not os.path.exists(save_dir):

@@ -28,7 +28,7 @@ class Inference(BaseTask):
         config = self.get_config()
         predictions_fn = f"{self.model_directory_path}/{self.name_data}_predictions.csv"
         patches_fn = f"{self.model_directory_path}/processed_dataset_test/patches/{self.name_data}.h5"
-        make_predictions(config, self.model_directory_path, predictions_fn, patches_fn, self.name_data)
+        make_predictions(config, self.model_directory_path, predictions_fn, patches_fn, self.name_data, batch_size = config.batch_size)
 
 if __name__=="__main__":
     import sys
