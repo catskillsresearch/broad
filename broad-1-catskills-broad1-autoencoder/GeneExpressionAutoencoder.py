@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, TensorDataset
-from tqdm.auto import tqdm
+from tqdm import tqdm
 import numpy as np
 from torchvision import transforms
 import torchvision.transforms.functional as TF
@@ -206,7 +206,9 @@ class GeneExpressionAutoencoder(nn.Module):
         
         loss_value = loss.item()
         del loss, yhat_batch
-        torch.cuda.empty_cache()
+        if 0:
+            torch.cuda.empty_cache()
+            
         self.writer.add_scalar(f'{self.process}/batch/Correlation', -loss_value, self.batch_step)
         self.writer.flush()
         return loss_value
@@ -239,7 +241,7 @@ class GeneExpressionAutoencoder(nn.Module):
             yhat = self.pca.transform(self.predict(X_batch))
             y = self.pca.transform(y_batch.to('cpu').numpy())
             pca_viz(y, yhat, epoch+1, -avg_loss)
-        
+            self.save_weights('resources', epoch+1)
         return avg_loss
 
         
@@ -272,8 +274,6 @@ class GeneExpressionAutoencoder(nn.Module):
         
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
             avg_loss = self.fit_epoch(train_loader, epoch)
-            if epoch % 4 == 0:
-                self.save_weights('resources', epoch+1)
         
         self.writer.close()
 

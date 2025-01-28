@@ -6,7 +6,7 @@ from GeneExpressionAutoencoder import GeneExpressionAutoencoder
 from read_assets_from_h5 import read_assets_from_h5
 from omegaconf import OmegaConf
 from load_adata import load_adata
-from tqdm.auto import tqdm
+from tqdm import tqdm
 import warnings
 warnings.filterwarnings("ignore", message="You are using `torch.load` with `weights_only=False`")
 
