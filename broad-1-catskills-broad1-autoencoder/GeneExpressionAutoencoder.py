@@ -218,7 +218,7 @@ class GeneExpressionAutoencoder(nn.Module):
         self.epoch = epoch
         total_loss = 0
         
-        for batch_idx, (X_batch, y_batch) in enumerate(tqdm(train_loader, desc="Batches", leave=False)):
+        for batch_idx, (X_batch, y_batch) in enumerate(train_loader):
             X_batch = X_batch.to(self.device)
             y_batch = y_batch.to(self.device)
             
@@ -238,13 +238,13 @@ class GeneExpressionAutoencoder(nn.Module):
         
         # PCA visualization
         if epoch % 4 == 0:
-            yhat = self.pca.transform(self.predict(X_batch))
-            y = self.pca.transform(y_batch.to('cpu').numpy())
-            pca_viz(y, yhat, epoch+1, -avg_loss)
+            if 0:
+                yhat = self.pca.transform(self.predict(X_batch))
+                y = self.pca.transform(y_batch.to('cpu').numpy())
+                pca_viz(y, yhat, epoch+1, -avg_loss)
             self.save_weights('resources', epoch+1)
         return avg_loss
-
-        
+ 
     def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
         self.batch_size = batch_size
         self.batch_step = 0
