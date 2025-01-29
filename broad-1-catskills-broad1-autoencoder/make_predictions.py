@@ -47,6 +47,7 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
     prediction = np.maximum(prediction, 0.0)  # Replace negative values with 0
     prediction = np.round(prediction, 2)
     prediction = pd.DataFrame(prediction, index=cell_ids, columns=gene_names)
+    prediction.replace([np.inf, -np.inf, np.nan], 0, inplace=True)
     prediction = prediction.reset_index(names="cell_id")
     prediction = prediction.melt(id_vars="cell_id", var_name="gene", value_name="prediction")
     pcell_ids = prediction['cell_id']

@@ -276,6 +276,7 @@ class GeneExpressionAutoencoder(nn.Module):
             avg_loss = self.fit_epoch(train_loader, epoch)
         
         self.writer.close()
+        self.save_weights('resources', num_epochs+1)
 
     def predict(self, X_batch):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
