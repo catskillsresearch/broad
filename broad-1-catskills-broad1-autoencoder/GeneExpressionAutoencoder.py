@@ -10,10 +10,9 @@ import torch.nn.functional as F
 import os, math, gc
 from torch.utils.tensorboard import SummaryWriter
 from sklearn.decomposition import PCA
-from scipy.stats import pearsonr
 from pca_viz import pca_viz
-from spearman_correlation import spearman_correlation_soft
-
+#from spearman_correlation import spearman_correlation_soft
+from spearmanr_approx import spearmanr_approx
 
 class CustomDataset(torch.utils.data.Dataset):
     def __init__(self, X, y, transform):
@@ -252,8 +251,9 @@ class GeneExpressionAutoencoder(nn.Module):
         return gene_expression
         
     def custom_loss(self, y_true, y_pred, alpha=0.5):
+
         # Calculate Spearman correlation loss
-        spearman_loss = -spearman_correlation_soft(y_pred, y_true).mean()
+        spearman_loss = -spearmanr_approx(y_pred, y_true, 0.5).mean()
         
         # Calculate Mean Squared Error
         mse_loss = F.mse_loss(y_pred, y_true)
@@ -306,9 +306,6 @@ class GeneExpressionAutoencoder(nn.Module):
             
             loss = self.fit_batch(X_batch, y_batch, batch_idx)
             total_loss += loss
-            
-            Batch = epoch * len(train_loader) + batch_idx
-            self.writer.add_scalar(f'{self.process}/batch/Loss', loss, Batch)
         
         avg_loss = total_loss / len(train_loader)
         self.scheduler.step(avg_loss)
