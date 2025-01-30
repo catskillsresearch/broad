@@ -57,6 +57,25 @@ class AdaptiveLearningRateScheduler:
     def get_last_lr(self):
         return [group['lr'] for group in self.optimizer.param_groups]
 
+class EarlyStopping:
+    def __init__(self, patience=10, min_delta=0):
+        self.patience = patience
+        self.min_delta = min_delta
+        self.counter = 0
+        self.best_loss = None
+        self.early_stop = False
+
+    def __call__(self, val_loss):
+        if self.best_loss is None:
+            self.best_loss = val_loss
+        elif val_loss > self.best_loss - self.min_delta:
+            self.counter += 1
+            if self.counter >= self.patience:
+                self.early_stop = True
+        else:
+            self.best_loss = val_loss
+            self.counter = 0
+
 class CustomEncoder(nn.Module):
     def __init__(self, output_dim=320):
         super(CustomEncoder, self).__init__()
@@ -299,8 +318,6 @@ class GeneExpressionAutoencoder(nn.Module):
         self.writer.flush()
         print(f"Epoch [{epoch+1}/{self.num_epochs}], Loss: {avg_loss:.6f}")
         
-        if epoch % 4 == 0:
-            self.save_weights('resources', epoch+1)
         return avg_loss
  
     def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
@@ -316,7 +333,7 @@ class GeneExpressionAutoencoder(nn.Module):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
     
-        self.optimizer = optim.Adam(self.parameters(), lr=lr, weight_decay=1e-5)  # L2 regularization
+        self.optimizer = optim.Adam(self.parameters(), lr=lr, weight_decay=1e-5)
     
         train_dataset = CustomDataset(X_train, y_train, transform=None)
         train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=4, pin_memory=True)
@@ -327,11 +344,24 @@ class GeneExpressionAutoencoder(nn.Module):
         
         self.writer = SummaryWriter(log_dir)
         
+        early_stopping = EarlyStopping(patience=10, min_delta=0)
+        best_loss = float('inf')
+        
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
             avg_loss = self.fit_epoch(train_loader, epoch)
+            
+            early_stopping(avg_loss)
+            if early_stopping.early_stop:
+                print(f"Early stopping triggered at epoch {epoch+1}")
+                break
+            
+            if avg_loss < best_loss:
+                best_loss = avg_loss
+                self.save_weights('resources', epoch+1)
+                print(f"Saved best model at epoch {epoch+1} with loss: {best_loss:.6f}")
         
         self.writer.close()
-        self.save_weights('resources', num_epochs+1)
+        print(f"Training completed. Best loss: {best_loss:.6f}")
 
     def predict(self, X_batch):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
