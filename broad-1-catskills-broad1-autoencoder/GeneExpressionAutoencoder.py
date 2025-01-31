@@ -74,6 +74,8 @@ class EarlyStopping:
         else:
             self.best_loss = val_loss
             self.counter = 0
+        if os.path.exists('stop.txt'):
+            self.early_stop = True
 
 class CustomEncoder(nn.Module):
     def __init__(self, output_dim=320):
