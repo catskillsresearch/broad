@@ -11,7 +11,6 @@ import os, math, gc
 from torch.utils.tensorboard import SummaryWriter
 from sklearn.decomposition import PCA
 from pca_viz import pca_viz
-#from spearman_correlation import spearman_correlation_soft
 from spearmanr_approx import spearmanr_approx
 
 class CustomDataset(torch.utils.data.Dataset):
@@ -44,9 +43,9 @@ class AdaptiveLearningRateScheduler:
         if len(self.loss_history) > self.variance_window:
             self.loss_history.pop(0)
             variance = np.var(self.loss_history)
-            if variance > 0.1:  # High variance, reduce learning rate
+            if variance > 0.1:
                 lr = max(self.min_lr, self.get_last_lr()[0] * 0.9)
-            elif variance < 0.01:  # Low variance, increase learning rate
+            elif variance < 0.01:
                 lr = min(self.max_lr, self.get_last_lr()[0] * 1.1)
             else:
                 return
@@ -70,28 +69,40 @@ class EarlyStopping:
         elif val_loss > self.best_loss - self.min_delta:
             self.counter += 1
             if self.counter >= self.patience:
-                self.early_stop = True
+                self.early_stop = False # keep going for this pass True
+                print("dont stop")
         else:
             self.best_loss = val_loss
             self.counter = 0
-        if os.path.exists('stop.txt'):
-            self.early_stop = True
+
+class AttentionModule(nn.Module):
+    def __init__(self, in_channels):
+        super(AttentionModule, self).__init__()
+        self.conv = nn.Conv2d(in_channels, 1, kernel_size=1)
+        self.sigmoid = nn.Sigmoid()
+
+    def forward(self, x):
+        attention = self.conv(x)
+        attention = self.sigmoid(attention)
+        return x * attention
 
 class CustomEncoder(nn.Module):
-    def __init__(self, output_dim=320):
+    def __init__(self, output_dim=512):
         super(CustomEncoder, self).__init__()
         
         self.conv1 = nn.Conv2d(3, 64, kernel_size=3, stride=1, padding=1, bias=False)
         self.bn1 = nn.BatchNorm2d(64)
         self.lrelu = nn.LeakyReLU(0.1, inplace=True)
         
-        self.inverted_residual_1 = self._make_layer(64, 32, 1, 1)
-        self.inverted_residual_2 = self._make_layer(32, 48, 2, 2)
-        self.inverted_residual_3 = self._make_layer(48, 64, 3, 2)
-        self.inverted_residual_4 = self._make_layer(64, 96, 4, 2)
-        self.inverted_residual_5 = self._make_layer(96, 128, 3, 1)
-        self.inverted_residual_6 = self._make_layer(128, 192, 3, 2)
-        self.inverted_residual_7 = self._make_layer(192, 320, 1, 1)
+        self.inverted_residual_1 = self._make_layer(64, 32, 2, 1)
+        self.inverted_residual_2 = self._make_layer(32, 48, 3, 2)
+        self.inverted_residual_3 = self._make_layer(48, 64, 4, 2)
+        self.inverted_residual_4 = self._make_layer(64, 96, 5, 2)
+        self.inverted_residual_5 = self._make_layer(96, 128, 4, 1)
+        self.inverted_residual_6 = self._make_layer(128, 192, 4, 2)
+        self.inverted_residual_7 = self._make_layer(192, 320, 2, 1)
+        
+        self.attention = AttentionModule(320)
         
         self.conv_last = nn.Conv2d(320, output_dim, kernel_size=1, stride=1, padding=0, bias=False)
         self.bn_last = nn.BatchNorm2d(output_dim)
@@ -114,6 +125,8 @@ class CustomEncoder(nn.Module):
         x = self.inverted_residual_5(x)
         x = self.inverted_residual_6(x)
         x = self.inverted_residual_7(x)
+        
+        x = self.attention(x)
         
         x = self.lrelu(self.bn_last(self.conv_last(x)))
         x = self.avgpool(x)
@@ -176,10 +189,10 @@ class ResNetDecoder(nn.Module):
         self.input_proj = nn.Linear(input_dim, 512)
         self.conv1 = nn.Conv1d(1, 64, kernel_size=7, stride=2, padding=3, bias=False)
         self.bn1 = nn.BatchNorm1d(64)
-        self.layer1 = self._make_layer(64, 64, 3)
-        self.layer2 = self._make_layer(64, 128, 3, stride=2)
-        self.layer3 = self._make_layer(128, 256, 3, stride=2)
-        self.layer4 = self._make_layer(256, 512, 3, stride=2)
+        self.layer1 = self._make_layer(64, 64, 4)
+        self.layer2 = self._make_layer(64, 128, 4, stride=2)
+        self.layer3 = self._make_layer(128, 256, 4, stride=2)
+        self.layer4 = self._make_layer(256, 512, 4, stride=2)
         self.avgpool = nn.AdaptiveAvgPool1d(1)
         self.fc1 = nn.Linear(512, 256)
         self.fc2 = nn.Linear(256, output_dim)
@@ -207,22 +220,6 @@ class ResNetDecoder(nn.Module):
         x = self.fc2(x)
         return x
 
-class CustomDataset(torch.utils.data.Dataset):
-    def __init__(self, X, y, transform):
-        self.X = torch.from_numpy(X).permute(0, 3, 1, 2).float()
-        self.y = torch.from_numpy(y).float()
-        self.transform = transform
-
-    def __len__(self):
-        return len(self.X)
-
-    def __getitem__(self, idx):
-        x = self.X[idx]
-        y = self.y[idx]
-        if self.transform:
-            x = self.transform(x)
-        return x, y
-        
 class REXScheduler:
     def __init__(self, optimizer, initial_lr, final_lr, total_steps):
         self.optimizer = optimizer
@@ -242,10 +239,11 @@ class REXScheduler:
         return [group['lr'] for group in self.optimizer.param_groups]
 
 class GeneExpressionAutoencoder(nn.Module):
-    def __init__(self, decoder_input_dim=320, decoder_output_dim=460):
+    def __init__(self, decoder_input_dim=512, decoder_output_dim=460):
         super(GeneExpressionAutoencoder, self).__init__()
         self.encoder = CustomEncoder(output_dim=decoder_input_dim)
         self.decoder = ResNetDecoder(input_dim=decoder_input_dim, output_dim=decoder_output_dim)
+        self.batch_step = 0
     
     def forward(self, x):
         encoded_features = self.encoder(x)
@@ -253,19 +251,13 @@ class GeneExpressionAutoencoder(nn.Module):
         return gene_expression
         
     def custom_loss(self, y_true, y_pred, alpha=0.5):
-
-        # Calculate Spearman correlation loss
-        spearman_loss = -spearmanr_approx(y_pred, y_true, 0.5).mean()
-        
-        # Calculate Mean Squared Error
+        spearman_loss = -spearmanr_approx(y_pred, y_true, 0.9).mean()
         mse_loss = F.mse_loss(y_pred, y_true)
         
-        # Adjust alpha based on MSE value
         acceptable_level = 0.1
         if mse_loss < acceptable_level:
-            alpha *= (mse_loss / acceptable_level)  # Decrease influence of MSE
+            alpha *= (mse_loss / acceptable_level)
         
-        # Combine losses with adjusted alpha
         total_loss = alpha * mse_loss + (1 - alpha) * spearman_loss
 
         self.mse = mse_loss
@@ -282,10 +274,8 @@ class GeneExpressionAutoencoder(nn.Module):
         
         loss.backward()
         
-        # Gradient clipping
         torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=1.0)
         
-        # Optimizer step
         self.optimizer.step()
         
         loss_value = loss.item()
@@ -321,7 +311,6 @@ class GeneExpressionAutoencoder(nn.Module):
  
     def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
         self.batch_size = batch_size
-        self.batch_step = 0
         self.process = str(os.getpid())
         self.train()
         self.pca = PCA(n_components=2)
@@ -335,7 +324,7 @@ class GeneExpressionAutoencoder(nn.Module):
         self.optimizer = optim.Adam(self.parameters(), lr=lr, weight_decay=1e-5)
     
         train_dataset = CustomDataset(X_train, y_train, transform=None)
-        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=4, pin_memory=True)
+        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=16, pin_memory=True)
         
         self.scheduler = AdaptiveLearningRateScheduler(self.optimizer, initial_lr=lr)
         
@@ -361,7 +350,7 @@ class GeneExpressionAutoencoder(nn.Module):
         
         self.writer.close()
         print(f"Training completed. Best loss: {best_loss:.6f}")
-
+    
     def predict(self, X_batch):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.eval()
@@ -374,7 +363,7 @@ class GeneExpressionAutoencoder(nn.Module):
             X_batch = X_batch.to(self.device).float()
             yhat_batch = self(X_batch)
         return yhat_batch.to('cpu').numpy()
-
+    
     def save_weights(self, save_dir, epoch):
         if not os.path.exists(save_dir):
             os.makedirs(save_dir)
@@ -405,11 +394,10 @@ class GeneExpressionAutoencoder(nn.Module):
         self.to(self.device)
         
         print(f"Model weights loaded from {load_dir}")
-
+    
     @classmethod
     def load_for_prediction(cls, load_dir, epoch=None, **kwargs):
         model = cls(**kwargs)
         model.load_weights(load_dir, epoch)
         model.eval()
         return model
-
