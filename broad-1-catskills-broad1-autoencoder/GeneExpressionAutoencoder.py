@@ -11,7 +11,7 @@ import os, math, gc
 from torch.utils.tensorboard import SummaryWriter
 from sklearn.decomposition import PCA
 from pca_viz import pca_viz
-from spearmanr_approx import spearmanr_approx
+from differentiable_spearmanr import differentiable_spearmanr
 
 class CustomDataset(torch.utils.data.Dataset):
     def __init__(self, X, y, transform):
@@ -69,8 +69,7 @@ class EarlyStopping:
         elif val_loss > self.best_loss - self.min_delta:
             self.counter += 1
             if self.counter >= self.patience:
-                self.early_stop = False # keep going for this pass True
-                print("dont stop")
+                self.early_stop = True 
         else:
             self.best_loss = val_loss
             self.counter = 0
@@ -250,8 +249,8 @@ class GeneExpressionAutoencoder(nn.Module):
         gene_expression = self.decoder(encoded_features)
         return gene_expression
         
-    def custom_loss(self, y_true, y_pred, alpha=0.5):
-        spearman_loss = -spearmanr_approx(y_pred, y_true, 0.9).mean()
+    def custom_loss(self, y_true, y_pred, alpha=0.3):
+        spearman_loss = -differentiable_spearmanr(y_pred, y_true, 1.0).mean()
         mse_loss = F.mse_loss(y_pred, y_true)
         
         acceptable_level = 0.1
