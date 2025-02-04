@@ -284,6 +284,8 @@ class GeneExpressionAutoencoder(nn.Module):
         self.writer.add_scalar(f'{self.process}/batch/Spearman', self.spearman, self.batch_step)
         self.writer.add_scalar(f'{self.process}/batch/MSE', self.mse, self.batch_step)
         self.writer.flush()
+
+        print(f'{self.batch_step+1} rho {self.spearman} error {self.mse}')
         return loss_value
 
     def fit_epoch(self, train_loader, epoch):
@@ -331,7 +333,7 @@ class GeneExpressionAutoencoder(nn.Module):
         
         self.writer = SummaryWriter(log_dir)
         
-        early_stopping = EarlyStopping(patience=10, min_delta=0)
+        early_stopping = EarlyStopping(patience=8, min_delta=0)
         best_loss = float('inf')
         
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
@@ -344,8 +346,9 @@ class GeneExpressionAutoencoder(nn.Module):
             
             if avg_loss < best_loss:
                 best_loss = avg_loss
-                self.save_weights('resources', epoch+1)
-                print(f"Saved best model at epoch {epoch+1} with loss: {best_loss:.6f}")
+                if epoch > 2:
+                    self.save_weights('resources', epoch+1)
+                    print(f"Saved best model at epoch {epoch+1} with loss: {best_loss:.6f}")
         
         self.writer.close()
         print(f"Training completed. Best loss: {best_loss:.6f}")
