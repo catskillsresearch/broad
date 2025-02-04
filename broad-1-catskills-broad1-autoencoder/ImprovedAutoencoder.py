@@ -11,8 +11,6 @@ import os
 from torch.utils.tensorboard import SummaryWriter
 from sklearn.decomposition import PCA
 from differentiable_spearmanr import differentiable_spearmanr
-from torch.cuda.amp import GradScaler
-from torch.cuda import Stream
 
 class CustomDataset(torch.utils.data.Dataset):
     def __init__(self, X, y, conditions=None, transform=None):
@@ -58,25 +56,6 @@ class AdaptiveLearningRateScheduler:
 
     def get_last_lr(self):
         return [group['lr'] for group in self.optimizer.param_groups]
-
-class EarlyStopping:
-    def __init__(self, best_loss, patience=10, min_delta=0):
-        self.patience = patience
-        self.min_delta = min_delta
-        self.counter = 0
-        self.best_loss = best_loss
-        self.early_stop = False
-
-    def __call__(self, val_loss):
-        if self.best_loss is None:
-            self.best_loss = val_loss
-        elif val_loss > self.best_loss - self.min_delta:
-            self.counter += 1
-            if self.counter >= self.patience:
-                self.early_stop = True 
-        else:
-            self.best_loss = val_loss
-            self.counter = 0
 
 class EnhancedEncoder(nn.Module):
     def __init__(self, output_dim=512):
@@ -193,6 +172,27 @@ class EnhancedDecoder(nn.Module):
         
         return self.layer_norms[-1](self.fc_layers[-1](x))
 
+class EarlyStopping:
+    def __init__(self, patience=10, min_delta=0):
+        self.patience = patience
+        self.min_delta = min_delta
+        self.counter = 0
+        self.best_loss = float('inf')
+        self.early_stop = False
+
+    def __call__(self, val_loss):
+        if self.best_loss is None:
+            self.best_loss = val_loss
+        elif val_loss > self.best_loss - self.min_delta:
+            self.counter += 1
+            if self.counter >= self.patience:
+                self.early_stop = True 
+        else:
+            self.best_loss = val_loss
+            self.counter = 0
+
+
+
 class ImprovedAutoencoder(nn.Module):
     def __init__(self, decoder_input_dim=512, decoder_output_dim=460):
         super().__init__()
@@ -200,8 +200,7 @@ class ImprovedAutoencoder(nn.Module):
         self.decoder = EnhancedDecoder(decoder_input_dim, decoder_output_dim)
         self.batch_step = 0
         self.epoch_step = 0
-        self.best_loss= float('inf')
-        self.stream = Stream()
+        self.early_stopping = EarlyStopping(patience=15, min_delta=0)
         
     def forward(self, x, condition_idx=None):
         encoded, features = self.encoder(x)
@@ -210,15 +209,15 @@ class ImprovedAutoencoder(nn.Module):
     def custom_loss(self, y_true, y_pred, alpha=0.3):
         spearman = -differentiable_spearmanr(y_pred, y_true, 1.0).mean()
         mse = F.mse_loss(y_pred, y_true)
-        kl_loss = self.compute_kl_loss(y_pred, y_true)
-        contrastive_loss = self.compute_contrastive_loss(y_pred, y_true)
+        self.kl_loss = self.compute_kl_loss(y_pred, y_true)
+        self.contrastive_loss = self.compute_contrastive_loss(y_pred, y_true)
         
         # Dynamic weighting based on training progress
         alpha = min(0.5, alpha + self.batch_step / 10000)
         beta = 0.1 * np.exp(-self.batch_step / 5000)  # KL weight annealing
         gamma = 0.1  # Contrastive weight
         
-        total_loss = alpha * mse + (1 - alpha) * spearman + beta * kl_loss + gamma * contrastive_loss
+        total_loss = alpha * mse + (1 - alpha) * spearman + beta * self.kl_loss + gamma * self.contrastive_loss
         
         self.mse = mse
         self.spearman = -spearman
@@ -235,57 +234,7 @@ class ImprovedAutoencoder(nn.Module):
         logits = torch.matmul(pred_norm, true_norm.t()) / temperature
         labels = torch.arange(pred.shape[0], device=pred.device)
         return F.cross_entropy(logits, labels)
-    
-    def fit_batch(self, X_batch, y_batch, condition_idx=None):
-        self.batch_step += 1
-        self.optimizer.zero_grad()
-        
-        yhat_batch = self(X_batch, condition_idx)
-        loss = self.custom_loss(y_batch, yhat_batch)
-        
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=1.0)
-        self.optimizer.step()
-        
-        loss_value = loss.item()
-        
-        if hasattr(self, 'writer'):
-            self.writer.add_scalar(f'{self.process}/batch/Loss', loss_value, self.batch_step)
-            self.writer.add_scalar(f'{self.process}/batch/Spearman', self.spearman, self.batch_step)
-            self.writer.add_scalar(f'{self.process}/batch/MSE', self.mse, self.batch_step)
-            self.writer.flush()
-        if self.batch_step % 50 == 0:
-            print(f"[{self.batch_step}] loss {loss_value} spearman {self.spearman} mse {self.mse}")
-        return loss_value
 
-    def fit_epoch(self, train_loader):
-        self.train()
-        self.epoch_step += 1
-        total_loss = 0
-        
-        with torch.amp.autocast('cuda'):
-            for batch_idx, batch_data in enumerate(train_loader):
-                X_batch, y_batch = batch_data[:2]
-                condition_idx = batch_data[2] if len(batch_data) > 2 else None
-                
-                X_batch = X_batch.to(self.device, non_blocking=True)
-                y_batch = y_batch.to(self.device, non_blocking=True)
-                if condition_idx is not None:
-                    condition_idx = condition_idx.to(self.device, non_blocking=True)
-                
-                loss = self.fit_batch(X_batch, y_batch, condition_idx)
-                total_loss += loss
-                       
-        avg_loss = total_loss / len(train_loader)
-        self.scheduler.step(avg_loss)
-
-        if hasattr(self, 'writer'):
-            self.writer.add_scalar(f'{self.process}/epoch/Loss', avg_loss, self.epoch_step)
-            self.writer.add_scalar(f'{self.process}/epoch/LR', self.scheduler.get_last_lr()[0], self.epoch_step)
-            self.writer.flush()
-        print(f"[{self.epoch_step}] avg loss {avg_loss} best loss {self.best_loss}")
-        return avg_loss
- 
     def fit(self, X_train, y_train, conditions=None, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
         self.batch_size = batch_size
         self.process = str(os.getpid())
@@ -295,7 +244,7 @@ class ImprovedAutoencoder(nn.Module):
         self.to(self.device)
         
         self.optimizer = optim.AdamW(self.parameters(), lr=lr, weight_decay=1e-4)
-        self.scaler = GradScaler()
+        self.scaler = torch.amp.GradScaler('cuda')
         
         train_dataset = CustomDataset(X_train, y_train, conditions)
         train_loader = DataLoader(
@@ -305,73 +254,71 @@ class ImprovedAutoencoder(nn.Module):
             num_workers=16,
             pin_memory=True,
             persistent_workers=True,
-            prefetch_factor=4,
-            drop_last=True
+            prefetch_factor=8,
+            drop_last=False
         )
         
         self.scheduler = AdaptiveLearningRateScheduler(self.optimizer, initial_lr=lr)
         self.num_epochs = num_epochs
         self.writer = SummaryWriter(log_dir)
-        early_stopping = EarlyStopping(self.best_loss, patience=8, min_delta=0)
 
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
             total_loss = 0
             self.train()
-            
-            with torch.cuda.stream(self.stream):
-                for batch_idx, batch_data in enumerate(train_loader):
-                    X_batch, y_batch = batch_data[:2]
-                    condition_idx = batch_data[2] if len(batch_data) > 2 else None
-                    
-                    # Prefetch next batch
-                    if batch_idx + 1 < len(train_loader):
-                        next_batch = next(iter(train_loader))
-                        next_X = next_batch[0].pin_memory().to(self.device, non_blocking=True)
-                        next_y = next_batch[1].pin_memory().to(self.device, non_blocking=True)
-                    
-                    X_batch = X_batch.to(self.device, non_blocking=True)
-                    y_batch = y_batch.to(self.device, non_blocking=True)
-                    if condition_idx is not None:
-                        condition_idx = condition_idx.to(self.device, non_blocking=True)
-                    
-                    self.optimizer.zero_grad(set_to_none=True)
-                    
-                    with torch.amp.autocast('cuda'):
-                        yhat_batch = self(X_batch, condition_idx)
-                        loss = self.custom_loss(y_batch, yhat_batch)
-                    
-                    self.scaler.scale(loss).backward()
-                    self.scaler.step(self.optimizer)
-                    self.scaler.update()
-                    
-                    total_loss += loss.item()
-                    self.batch_step += 1
-                    
-                    # Reduce logging frequency
-                    if batch_idx % 200 == 0:
-                        with torch.no_grad():
-                            self.writer.add_scalar(f'{self.process}/batch/Loss', loss.item(), self.batch_step)
-                            self.writer.add_scalar(f'{self.process}/batch/Spearman', self.spearman, self.batch_step)
-                            self.writer.add_scalar(f'{self.process}/batch/MSE', self.mse, self.batch_step)
-                    
-                    torch.cuda.synchronize()
+            for batch_idx, batch_data in enumerate(train_loader):
+                X_batch, y_batch = batch_data[:2]
+                condition_idx = batch_data[2] if len(batch_data) > 2 else None
+                
+                # Prefetch next batch
+                if batch_idx + 1 < len(train_loader):
+                    next_batch = next(iter(train_loader))
+                    next_X = next_batch[0].pin_memory().to(self.device, non_blocking=True)
+                    next_y = next_batch[1].pin_memory().to(self.device, non_blocking=True)
+                
+                X_batch = X_batch.to(self.device, non_blocking=True)
+                y_batch = y_batch.to(self.device, non_blocking=True)
+                if condition_idx is not None:
+                    condition_idx = condition_idx.to(self.device, non_blocking=True)
+                
+                self.optimizer.zero_grad(set_to_none=True)
+                
+                with torch.amp.autocast('cuda'):
+                    yhat_batch = self(X_batch, condition_idx)
+                    loss = self.custom_loss(y_batch, yhat_batch)
+                
+                self.scaler.scale(loss).backward()
+                self.scaler.step(self.optimizer)
+                self.scaler.update()
+                loss_value = loss.item()
+                total_loss += loss_value
 
+                self.writer.add_scalar(f'{self.process}/batch/Loss', loss_value, self.batch_step)
+                self.writer.add_scalar(f'{self.process}/batch/Spearman', self.spearman, self.batch_step)
+                self.writer.add_scalar(f'{self.process}/batch/MSE', self.mse, self.batch_step)
+                self.writer.add_scalar(f'{self.process}/batch/KLloss', self.kl_loss, self.batch_step)
+                self.writer.add_scalar(f'{self.process}/batch/ContrastiveLoss', self.contrastive_loss, self.batch_step)
+                self.writer.flush()
+                if batch_idx % 20 == 0:
+                    print(f"[{self.batch_step}] loss {loss_value} spearman {self.spearman} mse {self.mse} kl {self.kl_loss} contrastive {self.contrastive_loss}", flush=True)
+                self.batch_step += 1
+                
             # Move scheduler step to epoch level
             avg_loss = total_loss / len(train_loader)
             self.scheduler.step(avg_loss)
             
-            if avg_loss < self.best_loss:
-                self.best_loss = avg_loss
+            if avg_loss < self.early_stopping.best_loss:
+                self.early_stopping.best_loss = avg_loss
                 self.save_weights('resources', self.epoch_step)
             
-            early_stopping(avg_loss)
-            if early_stopping.early_stop:
-                break
+            self.early_stopping(avg_loss)
+            if self.early_stopping.early_stop:
+                print(f"{self.epoch_step} Early stopping")
+                print("IGNORE")
             
             self.writer.add_scalar(f'{self.process}/epoch/Loss', avg_loss, self.epoch_step)
             self.writer.add_scalar(f'{self.process}/epoch/LR', self.scheduler.get_last_lr()[0], self.epoch_step)
+            print(f"[{self.epoch_step}] avg loss {avg_loss} best loss {self.early_stopping.best_loss}", flush=True)
             self.epoch_step += 1
-        
         self.writer.close()
     
     def predict(self, X_batch, conditions=None):
@@ -399,7 +346,7 @@ class ImprovedAutoencoder(nn.Module):
             torch.save({k: v.cpu() for k, v in self.decoder.state_dict().items()}, 
                       os.path.join(save_dir, f'decoder_{epoch}.pt'))
         self.train()  # Switch back to training mode
-        print(f"[{epoch}] save weights")
+        print(f"[{epoch}] save weights", flush=True)
     
     def load_weights(self, load_dir, epoch=None):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
