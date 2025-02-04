@@ -387,15 +387,15 @@ class GeneExpressionAutoencoder(nn.Module):
         extension = f'_{epoch}' if epoch else ''
         gan_fn, enc_fn, dec_fn = f'autoencoder_model{extension}.pt', f'encoder{extension}.pt', f'decoder{extension}.pt'
         
-        # Load weights to CPU first
-        self.load_state_dict(torch.load(os.path.join(load_dir, gan_fn), map_location='cpu'))
-        self.encoder.load_state_dict(torch.load(os.path.join(load_dir, enc_fn), map_location='cpu'))
-        self.decoder.load_state_dict(torch.load(os.path.join(load_dir, dec_fn), map_location='cpu'))
-        
-        # Move model to appropriate device
-        self.to(self.device)
-        
-        print(f"Model weights loaded from {load_dir}")
+        try:
+            self.load_state_dict(torch.load(os.path.join(load_dir, gan_fn), map_location='cpu'))
+            self.encoder.load_state_dict(torch.load(os.path.join(load_dir, enc_fn), map_location='cpu'))
+            self.decoder.load_state_dict(torch.load(os.path.join(load_dir, dec_fn), map_location='cpu'))
+            self.to(self.device)
+            print(f"Model weights loaded from {load_dir}")
+        except Exception as e:
+            print(f"Error loading weights: {str(e)}")
+            raise
     
     @classmethod
     def load_for_prediction(cls, load_dir, epoch=None, **kwargs):

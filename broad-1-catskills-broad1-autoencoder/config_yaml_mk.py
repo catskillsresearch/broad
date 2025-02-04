@@ -8,9 +8,6 @@ def config_yaml_mk(
     config_path = os.path.join(model_directory_path, "config.yaml")
     if os.path.exists(config_path):
         OmegaConf.load(config_path)
-    encoder_name = 'mobilenetv2_100.ra_in1k'
-    encoder_weights_name = encoder_name
-    weights_root_fn = os.path.join(model_directory_path, f"{encoder_weights_name}.pytorch_model.bin")
     dir_processed_dataset = os.path.join(model_directory_path, "processed_dataset")
     from glob import glob
     fns = glob(f'{data_directory_path}/*.zarr')
@@ -20,9 +17,6 @@ def config_yaml_mk(
         "epochs": 100, # 1200,
         'data_directory_path': data_directory_path,
         'model_directory_path': model_directory_path,     
-        "encoder_name": encoder_name,
-        "encoder_weights": encoder_weights_name,
-        "method": "mlp",
         "data_directory_path": data_directory_path,
         "size_subset": 10000,
         "target_patch_size": 32,
@@ -32,9 +26,7 @@ def config_yaml_mk(
         "overwrite": True,
         "dir_dataset": dir_processed_dataset,
         "num_workers": 0,
-        "alpha": None,
         "normalize": False,
-        "weights_root": weights_root_fn,
         "list_ST_name_data": ["UC1_NI", "UC1_I", "UC6_NI", "UC6_I", "UC7_I", "UC9_I", "DC5"],
         "name_data": 'unspecified',
         "patch_save_dir": os.path.join(dir_processed_dataset, "patches"),
@@ -62,7 +54,8 @@ def config_yaml_mk(
     config.regression_results = f"{config.model_directory_path}/results_regressor.json"
     
     OmegaConf.save(config=config, f=config_path)
+    print("save to", config_path)
     return config
 
 if __name__=="__main__":
-    config_yaml_mk('/teamspace/studios/this_studio/broad/broad-1-catskills-broad1-decoder-encoder-balanced/data', '/teamspace/studios/this_studio/broad/broad-1-catskills-broad1-decoder-encoder-balanced/resources')
+    config_yaml_mk('data', 'resources')
