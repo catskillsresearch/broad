@@ -324,15 +324,20 @@ class ImprovedAutoencoder(nn.Module):
     def predict(self, X_batch, conditions=None):
         self.eval()
         with torch.no_grad():
-            if isinstance(X_batch, np.ndarray):
-                X_batch = torch.from_numpy(X_batch).permute(0, 3, 1, 2)
-            X_batch = X_batch.to(self.device).float()
+            # Permute X_batch to (batch_size, channels, height, width)
+            X_batch = X_batch.permute(0, 3, 1, 2).float()
+            
+            # Move X_batch to the device
+            X_batch = X_batch.to(self.device)
             
             if conditions is not None:
                 conditions = torch.tensor(conditions, device=self.device)
             
+            # Make prediction
             yhat_batch = self(X_batch, conditions)
+            
         return yhat_batch.cpu().numpy()
+
     
     def save_weights(self, save_dir, epoch):
         if not os.path.exists(save_dir):

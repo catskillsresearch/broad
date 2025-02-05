@@ -2,7 +2,7 @@ import os, json, torch
 import numpy as np
 import pandas as pd
 import spatialdata as sd
-from GeneExpressionAutoencoder import GeneExpressionAutoencoder
+from ImprovedAutoencoder import ImprovedAutoencoder
 from read_assets_from_h5 import read_assets_from_h5
 from omegaconf import OmegaConf
 from load_adata import load_adata
@@ -14,7 +14,7 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
     batch_size = 1000
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(config.seed)
-    gan = GeneExpressionAutoencoder.load_for_prediction(config.model_directory_path).to(device).eval()
+    gan = ImprovedAutoencoder.load_for_prediction(config.model_directory_path).to(device).eval()
     assets, _ = read_assets_from_h5(patches_file)
     X_np = assets['img']
     X = torch.from_numpy(X_np).float()
@@ -29,6 +29,7 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
         start_idx = i * batch_size
         end_idx = (i + 1) * batch_size
         batch = X[start_idx:end_idx]
+        print("batch", batch.shape)
         batch_prediction = gan.predict(batch)
         batched_predictions.append(batch_prediction)
     

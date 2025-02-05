@@ -1,6 +1,6 @@
 import json, torch
 from omegaconf import OmegaConf
-from GeneExpressionAutoencoder import GeneExpressionAutoencoder
+from ImprovedAutoencoder import ImprovedAutoencoder
 from read_assets_from_h5 import read_assets_from_h5
 from load_adata import load_adata
 from compute_metrics import compute_metrics
@@ -10,7 +10,7 @@ from pp import pp
 def train_autoencoder(config):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(config.seed);
-    translator = GeneExpressionAutoencoder()
+    translator = ImprovedAutoencoder()
     translator.train()
     translator.to(device);
     
