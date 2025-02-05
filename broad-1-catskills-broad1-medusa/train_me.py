@@ -1,0 +1,51 @@
+from omegaconf import OmegaConf
+import torch
+from GeneExpressionAutoencoder import GeneExpressionAutoencoder
+from read_assets_from_h5 import read_assets_from_h5
+from load_adata import load_adata
+import warningsimport numpy as np
+from glob import glob
+warnings.filterwarnings("ignore", message="You are using `torch.load` with `weights_only=False`")
+
+def relabel(label):
+    if '_' in label:
+        x,y = label.split('_')
+        return f'{x[0:-1]}_{y}'
+    else:
+        return label[0:-1]
+
+def hydra(config):
+    assets, _ = read_assets_from_h5(config.all_h5_balanced_train_fn)
+    X_train = assets['img']
+    y_train = load_adata(config.all_h5ad_balanced_train_fn, normalize=config.normalize).values
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    labels = assets['barcode'][:,0]
+    labels = np.vectorize(lambda x: x.decode('utf-8').split('_x')[0])(labels)
+    labels = np.vectorize(relabel)(labels)
+    diagnosis_mask = {label: labels == label for label in diagnoses}
+    X_train_diagnosis = {diagnosis: X_train[mask] for diagnosis, mask in diagnosis_mask.items()}
+    y_train_diagnosis = {diagnosis: y_train[mask] for diagnosis, mask in diagnosis_mask.items()}
+    reutrn diagnosis_mask, X_train_diagnosis, y_train_diagnosis
+
+def train_me(config, X, y, diagnosis = 'UC_NI', batch_size=2000, lr = 9.8e-4, num_epochs=10):
+    print('diagnosis', diagnosis)
+    print('batch_size', batch_size)
+    print('num_epochs', num_epochs)
+    print('lr', lr)
+    models = list(sorted(glob(f'resources/decoder_*{diagnosis}*.pt')))
+    rho = models[-1].split('.')[1]
+    print('rho', rho)
+    timm_model_name = config.encoder_name
+    model_path = f'{config.model_directory_path}/{timm_model_name}.pytorch_model.bin'
+    gan = GeneExpressionAutoencoder.load_for_prediction(config.model_directory_path, epoch = f'{diagnosis}_0.{rho}').to(device)   
+    gan.fit(X_train[mask], y_train[mask], batch_size=batch_size, num_epochs=num_epochs, lr=lr, flavor = diagnosis)
+
+if __name__=="__main__":
+    config = OmegaConf.load('resources/config.yaml')
+    diagnoses = ['UC_I', 'DC', 'UC_NI']
+    diagnosis_mask, X_train_diagnosis, y_train_diagnosis = hydra(config)
+    for diagnosis in diagnoses:
+        mask = diagnosis_mask[diagnosis]
+        X, y = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis]
+        train_me(config, diagnosis, X, y, num_epochs = 2)
+        break

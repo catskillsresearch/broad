@@ -235,15 +235,16 @@ class GeneExpressionAutoencoder(nn.Module):
         print(f"Epoch [{epoch+1}/{self.num_epochs}], Loss: {avg_loss:.6f}")
         
         # PCA visualization
-        if epoch % 4 == 0:
+        if False and epoch % 4 == 3:
             yhat = self.pca.transform(self.predict(X_batch))
             y = self.pca.transform(y_batch.to('cpu').numpy())
-            pca_viz(y, yhat, epoch+1, -avg_loss)
+            pca_viz(y, yhat, epoch+1, -avg_loss, self.flavor)
         
         return avg_loss
 
         
-    def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs'):
+    def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs', flavor = 'all'):
+        self.flavor = flavor
         self.batch_size = batch_size
         self.batch_step = 0
         self.process = str(os.getpid())
@@ -255,12 +256,12 @@ class GeneExpressionAutoencoder(nn.Module):
         self.subsample_indices = np.random.choice(range(y_train.shape[0]), size=n_samples, replace=False)
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
-        self.scaler = torch.cuda.amp.GradScaler()
+        self.scaler = torch.amp.GradScaler('cuda') # torch.cuda.amp.GradScaler()
     
         self.optimizer = optim.Adam(self.parameters(), lr=lr)
     
         train_dataset = CustomDataset(X_train, y_train, transform=None)  # No transform needed
-        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=4, pin_memory=True)
+        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0, pin_memory=True)
         
         # REX Scheduler
         total_steps = num_epochs * len(train_loader)
@@ -272,8 +273,7 @@ class GeneExpressionAutoencoder(nn.Module):
         
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
             avg_loss = self.fit_epoch(train_loader, epoch)
-            if epoch % 4 == 0:
-                self.save_weights('resources', epoch+1)
+            self.save_weights('resources', epoch+1, flavor, -avg_loss)
         
         self.writer.close()
 
@@ -293,21 +293,21 @@ class GeneExpressionAutoencoder(nn.Module):
         return yhat_batch.to('cpu').numpy()
 
 
-    def save_weights(self, save_dir, epoch):
+    def save_weights(self, save_dir, epoch, flavor, loss):
         if not os.path.exists(save_dir):
             os.makedirs(save_dir)
         
         # Move model to CPU before saving
         self.cpu()
-        
-        torch.save(self.state_dict(), os.path.join(save_dir, f'autoencoder_model_{epoch}.pt'))
-        torch.save(self.encoder.state_dict(), os.path.join(save_dir, f'encoder_{epoch}.pt'))
-        torch.save(self.decoder.state_dict(), os.path.join(save_dir, f'decoder_{epoch}.pt'))
+        tag = f'{flavor}_{loss:0.6f}'
+        torch.save(self.state_dict(), os.path.join(save_dir, f'autoencoder_model_{tag}.pt'))
+        torch.save(self.encoder.state_dict(), os.path.join(save_dir, f'encoder_{tag}.pt'))
+        torch.save(self.decoder.state_dict(), os.path.join(save_dir, f'decoder_{tag}.pt'))
         
         # Move model back to GPU if needed
         self.to(self.device)
         
-        print(f"[{epoch+1}] Model weights saved in {save_dir}")
+        print(f"[{epoch+1}] Model weights saved in {save_dir} for {tag}")
     
     def load_weights(self, load_dir, epoch=None):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
