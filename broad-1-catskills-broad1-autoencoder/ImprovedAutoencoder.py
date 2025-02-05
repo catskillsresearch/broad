@@ -207,7 +207,7 @@ class ImprovedAutoencoder(nn.Module):
         return self.decoder(encoded, condition_idx, features)
         
     def custom_loss(self, y_true, y_pred, alpha=0.3):
-        spearman = -differentiable_spearmanr(y_pred, y_true, 1.0).mean()
+        spearman = -differentiable_spearmanr(y_pred, y_true, 0.5).mean()
         mse = F.mse_loss(y_pred, y_true)
         self.kl_loss = self.compute_kl_loss(y_pred, y_true)
         self.contrastive_loss = self.compute_contrastive_loss(y_pred, y_true)
@@ -298,8 +298,8 @@ class ImprovedAutoencoder(nn.Module):
                 self.writer.add_scalar(f'{self.process}/batch/KLloss', self.kl_loss, self.batch_step)
                 self.writer.add_scalar(f'{self.process}/batch/ContrastiveLoss', self.contrastive_loss, self.batch_step)
                 self.writer.flush()
-                if batch_idx % 20 == 0:
-                    print(f"[{self.batch_step}] loss {loss_value} spearman {self.spearman} mse {self.mse} kl {self.kl_loss} contrastive {self.contrastive_loss}", flush=True)
+                if self.batch_step % 10 == 0:
+                    print(f"[{self.epoch_step}:{self.batch_step}] loss {loss_value:.6f} spearman {self.spearman:.6f} mse {self.mse:.6f} kl {self.kl_loss:.6f} contrastive {self.contrastive_loss}")
                 self.batch_step += 1
                 
             # Move scheduler step to epoch level
@@ -308,7 +308,8 @@ class ImprovedAutoencoder(nn.Module):
             
             if avg_loss < self.early_stopping.best_loss:
                 self.early_stopping.best_loss = avg_loss
-                self.save_weights('resources', self.epoch_step)
+            
+            self.save_weights('resources', self.epoch_step, avg_loss)
             
             self.early_stopping(avg_loss)
             if self.early_stopping.early_stop:
@@ -339,19 +340,20 @@ class ImprovedAutoencoder(nn.Module):
         return yhat_batch.cpu().numpy()
 
     
-    def save_weights(self, save_dir, epoch):
+    def save_weights(self, save_dir, epoch, avg_loss):
         if not os.path.exists(save_dir):
             os.makedirs(save_dir)
         self.eval()  # Switch to eval mode before saving
+        label = f'{avg_loss:.6f}-{epoch}'
         with torch.no_grad():
             cpu_state = {k: v.cpu() for k, v in self.state_dict().items()}
-            torch.save(cpu_state, os.path.join(save_dir, f'autoencoder_model_{epoch}.pt'))
+            torch.save(cpu_state, os.path.join(save_dir, f'autoencoder_model_{label}.pt'))
             torch.save({k: v.cpu() for k, v in self.encoder.state_dict().items()}, 
-                      os.path.join(save_dir, f'encoder_{epoch}.pt'))
+                      os.path.join(save_dir, f'encoder_{label}.pt'))
             torch.save({k: v.cpu() for k, v in self.decoder.state_dict().items()}, 
-                      os.path.join(save_dir, f'decoder_{epoch}.pt'))
+                      os.path.join(save_dir, f'decoder_{label}.pt'))
         self.train()  # Switch back to training mode
-        print(f"[{epoch}] save weights", flush=True)
+        print(f"[{epoch}] save weights {avg_loss}", flush=True)
     
     def load_weights(self, load_dir, epoch=None):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
