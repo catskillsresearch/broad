@@ -44,8 +44,8 @@ if __name__=="__main__":
     diagnoses = ['UC_I', 'DC', 'UC_NI']
     diagnosis_mask, X_train_diagnosis, y_train_diagnosis = hydra(config)
     for idx in range(100):
-        for diagnosis in diagnoses[0:1]:
+        for diagnosis in diagnoses:
             mask = diagnosis_mask[diagnosis]
             X, y = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis]
-            train_me(config, X, y, diagnosis, num_epochs = 10, lr = 1e-6, batch_size = 1002)
+            train_me(config, X, y, diagnosis, num_epochs = 10, lr = 1e-5, batch_size = 1002)
 
