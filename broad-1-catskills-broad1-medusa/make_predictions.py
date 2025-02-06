@@ -7,19 +7,20 @@ from read_assets_from_h5 import read_assets_from_h5
 from omegaconf import OmegaConf
 from load_adata import load_adata
 from tqdm.auto import tqdm
+from relabel import relabel
 import warnings
 warnings.filterwarnings("ignore", message="You are using `torch.load` with `weights_only=False`")
 
 def make_predictions(config, model_directory_path, predictions_file, patches_file, sample_id, batch_size):
+    epoch = relabel(sample_id)
     batch_size = 1000
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(config.seed)
-    gan = GeneExpressionAutoencoder.load_for_prediction(config.model_directory_path).to(device).eval()
+    gan = GeneExpressionAutoencoder.load_for_prediction(config.model_directory_path, epoch = epoch).to(device).eval()
     assets, _ = read_assets_from_h5(patches_file)
     X_np = assets['img']
     X = torch.from_numpy(X_np).float()
     cell_ids = [int(str(x).split('_')[-1].replace("'", '').replace('x', '').replace('b','')) for x in assets['barcode'].T[0]]
-    
     num_full_batches = len(X) // batch_size
     last_batch_size = len(X) % batch_size
     

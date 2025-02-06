@@ -6,7 +6,8 @@ import pandas as pd
 def infer(
     data_file_path: str,  # Path to a test dataset (in Zarr format) to perform inference on.
     model_directory_path: str):  # Path to save the trained model and results
-    os.system(f'python Inference.py {data_file_path} {model_directory_path}')
+    cmd = f'python Inference.py {data_file_path} {model_directory_path}'
+    os.system(cmd)
     name_data = os.path.splitext(os.path.basename(data_file_path))[0]
     predictions_fn = f'{model_directory_path}/{name_data}_predictions.csv'
     prediction = pd.read_csv(predictions_fn)
