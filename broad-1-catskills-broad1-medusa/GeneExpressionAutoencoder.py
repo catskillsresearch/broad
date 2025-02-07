@@ -125,6 +125,7 @@ class GeneExpressionAutoencoder(nn.Module):
             print(f"Epoch [{epoch+1}/{self.num_epochs}]")
             print(f"Train Loss: {train_loss:.6f}, Train Spearman: {train_corr:.6f}")
             print(f"Test Loss: {test_loss:.6f}, Test Spearman: {test_corr:.6f}")
+            self.save_weights('resources', epoch+1, self.flavor, test_corr)
 
     def predict(self, X_batch):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
