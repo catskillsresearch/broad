@@ -52,6 +52,10 @@ def make_predictions(config, model_directory_path, predictions_file, patches_fil
     prediction = prediction.melt(id_vars="cell_id", var_name="gene", value_name="prediction")
     pcell_ids = prediction['cell_id']
     print('SAVING predictions to', predictions_file)
+    # Replace inf and -inf with 0
+    prediction.replace([np.inf, -np.inf], 0, inplace=True)
+    # Replace NaN with 0
+    prediction.fillna(0, inplace=True)
     prediction.to_csv(predictions_file, index=False)
 
 if __name__=="__main__":
