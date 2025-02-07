@@ -12,6 +12,7 @@ from differentiable_spearmanr import differentiable_spearmanr
 from REXScheduler import REXScheduler
 from CustomEncoder import CustomEncoder
 from ResNetDecoder import ResNetDecoder
+from sklearn.model_selection import train_test_split
 
 class CustomDataset(torch.utils.data.Dataset):
     def __init__(self, X, y, transform):
@@ -52,47 +53,6 @@ class GeneExpressionAutoencoder(nn.Module):
         alpha = 0.5 if self.mse_loss > 0.1 else 0.05
         return alpha * self.mse_loss + (1-alpha) * self.spearman_loss
         
-    def fit_batch(self, X_batch, y_batch, batch_idx, optimizer, scaler):
-        self.batch_step += 1
-        optimizer.zero_grad()
-        
-        with torch.amp.autocast('cuda'):
-            yhat_batch = self(X_batch)
-            loss = self.combined_loss(yhat_batch, y_batch)
-        
-        scaler.scale(loss).backward()
-        torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=1.0)
-        scaler.step(optimizer)
-        scaler.update()
-        
-        loss_value = loss.item()
-        del loss, yhat_batch
-        gc.collect()
-        torch.cuda.empty_cache()
-        return loss_value
-
-    def fit_epoch(self, train_loader, epoch, optimizer, scaler, scheduler):
-        self.train()
-        self.epoch = epoch
-        total_loss = 0
-        total_corr = 0
-        for batch_idx, (X_batch, y_batch) in enumerate(tqdm(train_loader, desc="Batches", leave=False)):
-            X_batch = X_batch.to(self.device)
-            y_batch = y_batch.to(self.device)
-            
-            loss = self.fit_batch(X_batch, y_batch, batch_idx, optimizer, scaler)
-            total_loss += loss
-            total_corr += self.spearman_corr
-            Batch = epoch * len(train_loader) + batch_idx
-   
-        avg_loss = total_loss / len(train_loader)
-        avg_corr = total_corr / len(train_loader)
-        scheduler.step()
-
-        print(f"Epoch [{epoch+1}/{self.num_epochs}], Spearman: {avg_corr:.6f} Loss: {avg_loss:.6f}")
-        self.save_weights('resources', epoch+1, self.flavor, avg_corr)
-        return avg_loss
-
     def fit(self, X, y, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs', flavor='all'):
         self.flavor = flavor
         self.batch_size = batch_size
@@ -101,29 +61,70 @@ class GeneExpressionAutoencoder(nn.Module):
         self.train()
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
-   
-        optimizer = optim.Adam(self.parameters(), lr=lr)
-        scaler = torch.amp.GradScaler('cuda')  # For mixed precision training
-        
-        # Define AutoAugment and normalization transformation
-        autoaugment_transform = transforms.AutoAugment(policy=transforms.AutoAugmentPolicy.CIFAR10)
-        transform_pipeline = transforms.Compose([
-            lambda x: (x * 255).to(torch.uint8),  # Convert to uint8
-            autoaugment_transform,
-            lambda x: x.to(torch.float32) / 255.0,  # Convert back to float32 and normalize
-            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])  # Normalize
-        ])
-        
-        train_dataset = CustomDataset(X, y, transform=transform_pipeline)
-        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0, pin_memory=True)
-        
-        # REX Scheduler
-        total_steps = num_epochs * len(train_loader)
-        scheduler = REXScheduler(optimizer, initial_lr=lr, final_lr=lr*0.01, total_steps=total_steps)
-        
-        self.num_epochs = num_epochs      
+
+        # Split data into training and testing sets
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.1, random_state=42)
+
+        # Convert data to PyTorch tensors and create DataLoaders
+        X_train_tensor = torch.from_numpy(X_train).permute(0, 3, 1, 2).float()
+        y_train_tensor = torch.from_numpy(y_train).float()
+        X_test_tensor = torch.from_numpy(X_test).permute(0, 3, 1, 2).float()
+        y_test_tensor = torch.from_numpy(y_test).float()
+
+        train_dataset = TensorDataset(X_train_tensor, y_train_tensor)
+        test_dataset = TensorDataset(X_test_tensor, y_test_tensor)
+        train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+        test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
+
+        # Define optimizer and scaler
+        optimizer = torch.optim.Adam(self.parameters(), lr=lr)
+        scaler = torch.amp.GradScaler()
+
+        # Training loop
+        self.num_epochs = num_epochs
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
-            avg_loss = self.fit_epoch(train_loader, epoch, optimizer, scaler, scheduler)
+            self.train()
+            train_loss = 0
+            train_corr = 0
+            for X_batch, y_batch in tqdm(train_loader, desc="Batches", leave=False):
+                X_batch = X_batch.to(self.device)
+                y_batch = y_batch.to(self.device)
+                
+                optimizer.zero_grad()
+                
+                with torch.amp.autocast('cuda'):
+                    y_pred = self(X_batch)
+                    loss = self.combined_loss(y_pred, y_batch)
+                
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+                
+                train_loss += loss.item()
+                train_corr += self.spearman_corr
+
+            train_loss /= len(train_loader)
+            train_corr /= len(train_loader)
+
+            # Evaluate on test set
+            self.eval()
+            test_loss = 0
+            test_corr = 0
+            with torch.no_grad():
+                for X_batch, y_batch in tqdm(test_loader, desc="Test Batches", leave=False):
+                    X_batch = X_batch.to(self.device)
+                    y_batch = y_batch.to(self.device)
+                    y_pred = self(X_batch)
+                    loss = self.combined_loss(y_pred, y_batch)
+                    test_loss += loss.item()
+                    test_corr += self.spearman_corr
+
+            test_loss /= len(test_loader)
+            test_corr /= len(test_loader)
+
+            print(f"Epoch [{epoch+1}/{self.num_epochs}]")
+            print(f"Train Loss: {train_loss:.6f}, Train Spearman: {train_corr:.6f}")
+            print(f"Test Loss: {test_loss:.6f}, Test Spearman: {test_corr:.6f}")
 
     def predict(self, X_batch):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -141,7 +142,8 @@ class GeneExpressionAutoencoder(nn.Module):
             X_batch = normalize_transform(X_batch)
             
             X_batch = X_batch.to(self.device).float()
-            yhat_batch = self(X_batch)
+            with torch.amp.autocast('cuda'):
+                yhat_batch = self(X_batch)
         return yhat_batch.to('cpu').numpy()
 
     def save_weights(self, save_dir, epoch, flavor, loss):
