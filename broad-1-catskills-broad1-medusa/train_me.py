@@ -27,12 +27,12 @@ def train_me(config, X, y, diagnosis = 'UC_NI', batch_size=2000, lr = 9.8e-4, nu
     print('num_epochs', num_epochs)
     print('lr', lr)
     try:
-        models = list(sorted(glob(f'resources/decoder_*{diagnosis}*.pt')))
-        rho = models[-1].split('.')[1]
-        epoch = f'{diagnosis}_0.{rho}'
-        print('rho', rho)
+        model = list(sorted(glob(f'resources/decoder_*{diagnosis}_*.pt')))[-1]
+        loss = model.split('_')[-1].replace('.pt','')
+        epoch = f'{diagnosis}_{loss}'
+        print('rho', loss)
     except:
-        epoch = None
+        epoch = diagnosis
     timm_model_name = config.encoder_name
     model_path = f'{config.model_directory_path}/{timm_model_name}.pytorch_model.bin'
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -47,5 +47,5 @@ if __name__=="__main__":
         for diagnosis in diagnoses:
             mask = diagnosis_mask[diagnosis]
             X, y = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis]
-            train_me(config, X, y, diagnosis, num_epochs = 10, lr = 1e-5, batch_size = 1002)
+            train_me(config, X, y, diagnosis, num_epochs = 10, lr = 1e-4, batch_size = 128)
 

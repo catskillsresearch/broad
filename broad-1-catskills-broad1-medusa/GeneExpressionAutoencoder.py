@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, TensorDataset
-from tqdm.auto import tqdm
+from tqdm import tqdm
 import numpy as np
 from torchvision import transforms
 import torchvision.transforms.functional as TF
@@ -196,64 +196,51 @@ class GeneExpressionAutoencoder(nn.Module):
     def combined_loss(self, y_pred, y_true):  # Hyperparameter
         self.mse_loss = self.mse_loss_fn(y_pred, y_true)
         self.spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
-        self.spearman_corr = 1 - self.spearman_loss
-        alpha = 0.5 if self.mse_loss > 0.2 else 0.05
+        self.spearman_corr = - self.spearman_loss
+        alpha = 0.5 if self.mse_loss > 0.1 else 0.05
         return alpha * self.mse_loss + (1-alpha) * self.spearman_loss
         
     def fit_batch(self, X_batch, y_batch, batch_idx):
         self.batch_step += 1
         self.optimizer.zero_grad()
-        
-        with torch.amp.autocast('cuda'):
-            yhat_batch = self(X_batch)
-            loss = self.combined_loss(yhat_batch, y_batch)
-        
+        yhat_batch = self(X_batch)
+        loss = self.combined_loss(yhat_batch, y_batch)
         self.scaler.scale(loss).backward()
         self.scaler.unscale_(self.optimizer)
         torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=1.0)
         self.scaler.step(self.optimizer)
         self.scaler.update()
-        
+
         loss_value = loss.item()
         del loss, yhat_batch
         torch.cuda.empty_cache()
         #self.writer.add_scalar(f'{self.process}/batch/Correlation', -loss_value, self.batch_step)
         #self.writer.flush()
-        if batch_idx % 10 == 0:
-            print(f"[batch {batch_idx}] loss {loss_value:0.6f} spearman {-self.spearman_loss:0.6f} mse {self.mse_loss:0.6f}")
+        #if batch_idx % 10 == 0:
+        #    print(f"[batch {batch_idx}] loss {loss_value:0.6f} spearman {self.spearman_corr:0.6f} mse {self.mse_loss:0.6f}")
         return loss_value
 
     def fit_epoch(self, train_loader, epoch):
         self.train()
         self.epoch = epoch
         total_loss = 0
-        
+        total_corr = 0
         for batch_idx, (X_batch, y_batch) in enumerate(tqdm(train_loader, desc="Batches", leave=False)):
             X_batch = X_batch.to(self.device)
             y_batch = y_batch.to(self.device)
             
             loss = self.fit_batch(X_batch, y_batch, batch_idx)
             total_loss += loss
-            
+            total_corr += self.spearman_corr
             Batch = epoch * len(train_loader) + batch_idx
-            #self.writer.add_scalar(f'{self.process}/batch/Correlation', -loss, Batch)
-        
+   
         avg_loss = total_loss / len(train_loader)
+        avg_corr = total_corr / len(train_loader)
         self.scheduler.step()
-        
-        #self.writer.add_scalar(f'{self.process}/epoch/Correlation', -avg_loss, epoch)
-        #self.writer.add_scalar(f'{self.process}/epoch/LR', self.scheduler.get_last_lr()[0], epoch)
-        #self.writer.flush()
-        print(f"Epoch [{epoch+1}/{self.num_epochs}], Loss: {avg_loss:.6f}")
-        
-        # PCA visualization
-        if False and epoch % 4 == 3:
-            yhat = self.pca.transform(self.predict(X_batch))
-            y = self.pca.transform(y_batch.to('cpu').numpy())
-            pca_viz(y, yhat, epoch+1, -avg_loss, self.flavor)
-        
-        return avg_loss
 
+        print(f"Epoch [{epoch+1}/{self.num_epochs}], Spearman: {avg_corr:.6f} Loss: {avg_loss:.6f}")
+        self.save_weights('resources', epoch+1, self.flavor, avg_corr)
+        return avg_loss
         
     def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs', flavor = 'all'):
         self.flavor = flavor
@@ -285,7 +272,6 @@ class GeneExpressionAutoencoder(nn.Module):
         
         for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
             avg_loss = self.fit_epoch(train_loader, epoch)
-            self.save_weights('resources', epoch+1, flavor, -avg_loss)
         
         #self.writer.close()
 
