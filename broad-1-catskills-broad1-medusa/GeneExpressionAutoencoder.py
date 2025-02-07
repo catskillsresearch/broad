@@ -93,7 +93,7 @@ class GeneExpressionAutoencoder(nn.Module):
         self.save_weights('resources', epoch+1, self.flavor, avg_corr)
         return avg_loss
 
-    def fit(self, X_train, y_train, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs', flavor='all'):
+    def fit(self, X, y, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs', flavor='all'):
         self.flavor = flavor
         self.batch_size = batch_size
         self.batch_step = 0
@@ -105,7 +105,16 @@ class GeneExpressionAutoencoder(nn.Module):
         optimizer = optim.Adam(self.parameters(), lr=lr)
         scaler = torch.amp.GradScaler('cuda')  # For mixed precision training
         
-        train_dataset = CustomDataset(X_train, y_train, transform=None)  # No transform needed
+        # Define AutoAugment and normalization transformation
+        autoaugment_transform = transforms.AutoAugment(policy=transforms.AutoAugmentPolicy.CIFAR10)
+        transform_pipeline = transforms.Compose([
+            lambda x: (x * 255).to(torch.uint8),  # Convert to uint8
+            autoaugment_transform,
+            lambda x: x.to(torch.float32) / 255.0,  # Convert back to float32 and normalize
+            transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])  # Normalize
+        ])
+        
+        train_dataset = CustomDataset(X, y, transform=transform_pipeline)
         train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=0, pin_memory=True)
         
         # REX Scheduler
@@ -126,6 +135,11 @@ class GeneExpressionAutoencoder(nn.Module):
                 X_batch = X_batch.permute(0, 3, 1, 2)
             elif X_batch.dim() == 3:
                 X_batch = X_batch.unsqueeze(1)
+            
+            # Apply normalization for prediction
+            normalize_transform = transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+            X_batch = normalize_transform(X_batch)
+            
             X_batch = X_batch.to(self.device).float()
             yhat_batch = self(X_batch)
         return yhat_batch.to('cpu').numpy()
@@ -168,5 +182,4 @@ class GeneExpressionAutoencoder(nn.Module):
     def load_for_prediction(cls, load_dir, epoch=None, **kwargs):
         model = cls(**kwargs)
         model.load_weights(load_dir, epoch)
-        model.eval()
         return model
