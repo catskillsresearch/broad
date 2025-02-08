@@ -1,6 +1,6 @@
 import torch
 
-def soft_rank(tensor, regularization_strength=1.0):
+def soft_rank(tensor, regularization_strength=0.45):
     """
     Compute soft ranks using a differentiable approximation.
     
@@ -11,14 +11,6 @@ def soft_rank(tensor, regularization_strength=1.0):
     Returns:
         Soft ranks tensor of shape (N,)
     """
-    N = tensor.shape[-1]
-    # Compute pairwise differences
-    diff = tensor.unsqueeze(-2) - tensor.unsqueeze(-1)  # Shape: (..., N, N)
-    
-    # Apply smooth approximation of step function
-    soft_compare = torch.sigmoid(diff / regularization_strength)
-    
-    # Sum over comparisons to get approximate ranks (starts from 0)
-    soft_ranks = soft_compare.sum(dim=-1)
-    
+    diff = tensor.unsqueeze(-1) - tensor.unsqueeze(-2)  # [batch, N, N]
+    soft_ranks = torch.sigmoid(diff / regularization_strength).sum(dim=-1)  # [batch, N]
     return soft_ranks

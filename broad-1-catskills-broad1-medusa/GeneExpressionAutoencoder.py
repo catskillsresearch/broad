@@ -9,6 +9,7 @@ import torchvision.transforms.functional as TF
 import torch.nn.functional as F
 import os, math, gc
 from soft_spearman_validation import soft_spearman_validation
+from hard_spearman_validation import hard_spearman_validation
 from REXScheduler import REXScheduler
 from CustomEncoder import CustomEncoder
 from ResNetDecoder import ResNetDecoder
@@ -61,35 +62,34 @@ class GeneExpressionAutoencoder(nn.Module):
         self.train()
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
-
+    
         # Split data into training and testing sets
         X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.1, random_state=42)
-
+    
         # Convert data to PyTorch tensors and create DataLoaders
-        X_train_tensor = torch.from_numpy(X_train).permute(0, 3, 1, 2).float()
-        y_train_tensor = torch.from_numpy(y_train).float()
-        X_test_tensor = torch.from_numpy(X_test).permute(0, 3, 1, 2).float()
-        y_test_tensor = torch.from_numpy(y_test).float()
-
-        train_dataset = TensorDataset(X_train_tensor, y_train_tensor)
-        test_dataset = TensorDataset(X_test_tensor, y_test_tensor)
+        train_dataset = TensorDataset(torch.from_numpy(X_train).permute(0, 3, 1, 2).float(),
+                                    torch.from_numpy(y_train).float())
+        test_dataset = TensorDataset(torch.from_numpy(X_test).permute(0, 3, 1, 2).float(),
+                                    torch.from_numpy(y_test).float())
+        
         train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
         test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
-
+    
         # Define optimizer and scaler
         optimizer = torch.optim.Adam(self.parameters(), lr=lr)
         scaler = torch.amp.GradScaler()
-
+    
         # Training loop
-        self.num_epochs = num_epochs
-        for epoch in tqdm(range(self.num_epochs), desc="Epochs"):
+        for epoch in tqdm(range(num_epochs), desc="Epochs"):
+            # Training phase
             self.train()
             train_loss = 0
             train_corr = 0
-            train_mse_loss = 0  # Initialize MSE loss tracker
+            train_mse = 0
+            grad_norms = []
+            
             for X_batch, y_batch in tqdm(train_loader, desc="Batches", leave=False):
-                X_batch = X_batch.to(self.device)
-                y_batch = y_batch.to(self.device)
+                X_batch, y_batch = X_batch.to(self.device), y_batch.to(self.device)
                 
                 optimizer.zero_grad()
                 
@@ -98,41 +98,65 @@ class GeneExpressionAutoencoder(nn.Module):
                     loss = self.combined_loss(y_pred, y_batch)
                 
                 scaler.scale(loss).backward()
+                
+                # Gradient monitoring (Item 2)
+                grad_norm = torch.nn.utils.clip_grad_norm_(self.parameters(), 1.0)
+                grad_norms.append(grad_norm.item())
+                
                 scaler.step(optimizer)
                 scaler.update()
                 
                 train_loss += loss.item()
                 train_corr += self.spearman_corr
-                train_mse_loss += self.mse_loss.item()  # Accumulate MSE loss
+                train_mse += self.mse_loss.item()
     
-            train_loss /= len(train_loader)
-            train_corr /= len(train_loader)
-            train_mse_loss /= len(train_loader)  # Average MSE loss over batches
+            # Training metrics
+            avg_train_loss = train_loss / len(train_loader)
+            avg_train_corr = train_corr / len(train_loader)
+            avg_train_mse = train_mse / len(train_loader)
+            avg_grad_norm = sum(grad_norms) / len(grad_norms)
     
-            # Evaluate on test set
+            # Validation phase (Item 3)
             self.eval()
             test_loss = 0
             test_corr = 0
-            test_mse_loss = 0  # Initialize test MSE loss tracker
+            test_mse = 0
+            all_preds = []
+            all_targets = []
+            
             with torch.no_grad():
-                for X_batch, y_batch in tqdm(test_loader, desc="Test Batches", leave=False):
-                    X_batch = X_batch.to(self.device)
-                    y_batch = y_batch.to(self.device)
+                for X_batch, y_batch in test_loader:
+                    X_batch, y_batch = X_batch.to(self.device), y_batch.to(self.device)
                     y_pred = self(X_batch)
                     loss = self.combined_loss(y_pred, y_batch)
-                    self.mse_loss = self.mse_loss_fn(y_pred, y_batch)  # Calculate MSE loss for this test batch
+                    
                     test_loss += loss.item()
                     test_corr += self.spearman_corr
-                    test_mse_loss += self.mse_loss.item()  # Accumulate test MSE loss
+                    test_mse += self.mse_loss.item()
+                    
+                    # Collect for hard Spearman
+                    all_preds.append(y_pred.cpu())
+                    all_targets.append(y_batch.cpu())
     
-            test_loss /= len(test_loader)
-            test_corr /= len(test_loader)
-            test_mse_loss /= len(test_loader)  # Average test MSE loss over batches
+            # Validation metrics
+            avg_test_loss = test_loss / len(test_loader)
+            avg_test_corr = test_corr / len(test_loader)
+            avg_test_mse = test_mse / len(test_loader)
+            
+            # Hard Spearman validation (Item 3)
+            hard_spearman = hard_spearman_validation(
+                torch.cat(all_preds).numpy(), 
+                torch.cat(all_targets).numpy()
+            )
     
-            print(f"Epoch [{epoch+1}/{self.num_epochs}]")
-            print(f"Train Loss: {train_loss:.6f}, Train Spearman: {train_corr:.6f}, Train MSE Loss: {train_mse_loss:.6f}")
-            print(f"Test Loss: {test_loss:.6f}, Test Spearman: {test_corr:.6f}, Test MSE Loss: {test_mse_loss:.6f}")
-            self.save_weights('resources', epoch+1, self.flavor, test_corr)
+            # Reporting
+            print(f"\nEpoch {epoch+1}/{num_epochs}")
+            print(f"Train Loss: {avg_train_loss:.4f} | MSE: {avg_train_mse:.4f} | Spearman: {avg_train_corr:.4f}")
+            print(f"Test Loss: {avg_test_loss:.4f} | MSE: {avg_test_mse:.4f} | Soft Spearman: {avg_test_corr:.4f}")
+            print(f"Hard Spearman: {hard_spearman:.4f} | Grad Norm: {avg_grad_norm:.4f}")
+    
+            # Save checkpoint
+            self.save_weights(log_dir, epoch+1, flavor, hard_spearman)
 
     def predict(self, X_batch):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
