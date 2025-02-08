@@ -213,7 +213,7 @@ class GeneExpressionAutoencoder(nn.Module):
                 bio_weight*torch.sigmoid(self.biological_penalty/1e6)*self.biological_penalty +
                 0.001*self.ortho_loss)
 
-    def fit(self, X, y, gene_covariance, batch_size=512, num_epochs=100, log_dir='./logs', flavor='all'):
+    def fit(self, X, y, gene_covariance, batch_size=512, num_epochs=100, log_dir='./resources', flavor='all'):
         self.num_epochs = num_epochs
         # Device initialization
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -335,7 +335,7 @@ class GeneExpressionAutoencoder(nn.Module):
     def save_weights(self, log_dir, epoch, flavor, metric):
         """Custom weight saving with metadata embedding"""
         os.makedirs(log_dir, exist_ok=True)
-        filename = f"{flavor}_epoch{epoch}_spearman{metric:.6f}.pth"
+        filename = f"{flavor}_{metric:.6f}.pt"
         torch.save({
             'epoch': epoch,
             'model_state_dict': self.state_dict(),
