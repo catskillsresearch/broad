@@ -25,8 +25,8 @@ def soft_spearman_validation(y_pred, y_true, regularization_strength=0.45):
     
     # Compute covariance and Spearman correlation per sample
     cov = ((ranks_pred - mean_pred) * (ranks_true - mean_true)).mean(dim=1)
-    spearman_per_sample = cov / (std_pred.squeeze() * std_true.squeeze() + 1e-6)
-    
+    spearman_per_sample = cov / (std_pred.squeeze() * std_true.squeeze() + 1e-4)
+
     # Average across the batch to match `hard_spearman_validation` aggregation
     return spearman_per_sample.mean()
 
