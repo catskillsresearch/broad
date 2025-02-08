@@ -41,11 +41,11 @@ def train_me(config, X, y, diagnosis = 'UC_NI', batch_size=2000, lr = 9.8e-4, nu
 
 if __name__=="__main__":
     config = OmegaConf.load('resources/config.yaml')
-    diagnoses = ['UC_I', 'UC_I', 'UC_NI'] # ['UC_NI', 'UC_I', 'DC']
+    diagnoses = ['UC_I', 'UC_NI','DC']
     diagnosis_mask, X_train_diagnosis, y_train_diagnosis = hydra(config)
-    for idx in range(4):
+    for idx in range(10):
         for diagnosis in diagnoses:
             mask = diagnosis_mask[diagnosis]
             X, y = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis]
-            train_me(config, X, y, diagnosis, num_epochs = 10, lr = 1e-4, batch_size = 2900)
+            train_me(config, X, y, diagnosis, num_epochs = 10, lr = 1e-4, batch_size = 2700)
 

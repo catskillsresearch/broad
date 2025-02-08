@@ -86,6 +86,7 @@ class GeneExpressionAutoencoder(nn.Module):
             self.train()
             train_loss = 0
             train_corr = 0
+            train_mse_loss = 0  # Initialize MSE loss tracker
             for X_batch, y_batch in tqdm(train_loader, desc="Batches", leave=False):
                 X_batch = X_batch.to(self.device)
                 y_batch = y_batch.to(self.device)
@@ -102,29 +103,35 @@ class GeneExpressionAutoencoder(nn.Module):
                 
                 train_loss += loss.item()
                 train_corr += self.spearman_corr
-
+                train_mse_loss += self.mse_loss.item()  # Accumulate MSE loss
+    
             train_loss /= len(train_loader)
             train_corr /= len(train_loader)
-
+            train_mse_loss /= len(train_loader)  # Average MSE loss over batches
+    
             # Evaluate on test set
             self.eval()
             test_loss = 0
             test_corr = 0
+            test_mse_loss = 0  # Initialize test MSE loss tracker
             with torch.no_grad():
                 for X_batch, y_batch in tqdm(test_loader, desc="Test Batches", leave=False):
                     X_batch = X_batch.to(self.device)
                     y_batch = y_batch.to(self.device)
                     y_pred = self(X_batch)
                     loss = self.combined_loss(y_pred, y_batch)
+                    self.mse_loss = self.mse_loss_fn(y_pred, y_batch)  # Calculate MSE loss for this test batch
                     test_loss += loss.item()
                     test_corr += self.spearman_corr
-
+                    test_mse_loss += self.mse_loss.item()  # Accumulate test MSE loss
+    
             test_loss /= len(test_loader)
             test_corr /= len(test_loader)
-
+            test_mse_loss /= len(test_loader)  # Average test MSE loss over batches
+    
             print(f"Epoch [{epoch+1}/{self.num_epochs}]")
-            print(f"Train Loss: {train_loss:.6f}, Train Spearman: {train_corr:.6f}")
-            print(f"Test Loss: {test_loss:.6f}, Test Spearman: {test_corr:.6f}")
+            print(f"Train Loss: {train_loss:.6f}, Train Spearman: {train_corr:.6f}, Train MSE Loss: {train_mse_loss:.6f}")
+            print(f"Test Loss: {test_loss:.6f}, Test Spearman: {test_corr:.6f}, Test MSE Loss: {test_mse_loss:.6f}")
             self.save_weights('resources', epoch+1, self.flavor, test_corr)
 
     def predict(self, X_batch):
