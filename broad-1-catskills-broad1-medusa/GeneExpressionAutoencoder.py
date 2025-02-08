@@ -8,7 +8,7 @@ from torchvision import transforms
 import torchvision.transforms.functional as TF
 import torch.nn.functional as F
 import os, math, gc
-from differentiable_spearmanr import differentiable_spearmanr
+from soft_spearman_validation import soft_spearman_validation
 from REXScheduler import REXScheduler
 from CustomEncoder import CustomEncoder
 from ResNetDecoder import ResNetDecoder
@@ -44,13 +44,13 @@ class GeneExpressionAutoencoder(nn.Module):
         return gene_expression
 
     def spearman_correlation_loss(self, yhat_batch, y_batch):
-        return -differentiable_spearmanr(yhat_batch, y_batch, 0.1).mean()
+        return -soft_spearman_validation(yhat_batch, y_batch, 0.45)
         
     def combined_loss(self, y_pred, y_true):  
         self.mse_loss = self.mse_loss_fn(y_pred, y_true)
         self.spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
         self.spearman_corr = - self.spearman_loss
-        alpha = 0.5 if self.mse_loss > 0.1 else 0.05
+        alpha = torch.sigmoid((self.mse_loss - 0.1) * 10)  # Smooth transition around MSE=0.1
         return alpha * self.mse_loss + (1-alpha) * self.spearman_loss
         
     def fit(self, X, y, batch_size=128, num_epochs=100, lr=0.001, log_dir='./logs', flavor='all'):
