@@ -188,7 +188,7 @@ class GeneExpressionAutoencoder(nn.Module):
             print(f"Hard Spearman: {hard_spearman:.4f} | Grad Norm: {avg_grad_norm:.4f}")
 
             # Save checkpoint
-            self.save_weights(resources, epoch+1, flavor, hard_spearman)
+            self.save_weights('resources', epoch+1, flavor, hard_spearman)
 
     def predict(self, X_batch):
         self.eval()
@@ -220,7 +220,7 @@ class GeneExpressionAutoencoder(nn.Module):
     def load_weights(self, load_dir, epoch=None):
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         extension = f'_{epoch}' if epoch else ''
-        gan_fn, enc_fn, dec_fn = f'autoencoder_model{extension}.pt', f'encoder{extension}.pt', f'decoder{extension}.pt'
+        gan_fn, enc_fn, dec_fn = f'model{extension}.pt', f'encoder{extension}.pt', f'decoder{extension}.pt'
         
         # Load weights to CPU first
         self.load_state_dict(torch.load(os.path.join(load_dir, gan_fn), map_location='cpu'))

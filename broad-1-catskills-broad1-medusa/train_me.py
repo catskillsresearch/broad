@@ -59,8 +59,8 @@ if __name__ == "__main__":
     diagnoses = ['UC_I', 'UC_NI', 'DC']
     diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
     
-    for idx in range(1):  # 10):
+    for idx in range(5):  # 10):
         for diagnosis in diagnoses:
             mask = diagnosis_mask[diagnosis]
             X, y, genecov = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis], gene_covariance[diagnosis]
-            train_me(config, X, y, genecov, diagnosis, num_epochs=1, lr=1e-4, batch_size=2100)
+            train_me(config, X, y, genecov, diagnosis, num_epochs=10, lr=1e-4, batch_size=2100)
