@@ -14,6 +14,7 @@ class ResNetDecoder(nn.Module):
         self.layer4 = self._make_layer(256, 512, 3, stride=2)
         self.avgpool = nn.AdaptiveAvgPool1d(1)
         self.fc1 = nn.Linear(512, 256)
+        self.rank_projection = nn.Linear(256, 256, bias=False)  # Bottleneck
         self.fc2 = nn.Linear(256, output_dim)
         self.dropout = nn.Dropout(dropout_rate)
 
@@ -35,6 +36,7 @@ class ResNetDecoder(nn.Module):
         x = self.avgpool(x)
         x = x.view(x.size(0), -1)
         x = F.relu(self.fc1(x))
+        x = self.rank_projection(x)  # Add rank-aware transform
         x = self.dropout(x)
         x = self.fc2(x)
         return x

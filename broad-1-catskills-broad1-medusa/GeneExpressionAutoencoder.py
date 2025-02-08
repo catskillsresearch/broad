@@ -44,21 +44,34 @@ class GeneExpressionAutoencoder(nn.Module):
         return self.decoder(encoded_features)
 
     def spearman_correlation_loss(self, yhat_batch, y_batch):
-        strength = max(0.3, 0.45 * (self.current_epoch/self.num_epochs))  # Start with higher strength
+        # Convert scalar operations to tensor math
+        decay_rate = torch.tensor(-0.05, device=self.device)
+        current_epoch_tensor = torch.tensor(self.current_epoch, 
+                                          dtype=torch.float32,
+                                          device=self.device)
+        strength = 0.6 * torch.exp(decay_rate * current_epoch_tensor)
         return -soft_spearman_validation(yhat_batch, y_batch, strength)
 
     def combined_loss(self, y_pred, y_true):
         self.mse_loss = self.mse_loss_fn(y_pred, y_true)
+        if torch.isinf(self.mse_loss).any():
+            print(f"Inf in MSE loss at epoch {self.current_epoch}")
+    
         self.spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
+        if torch.isnan(self.spearman_loss).any():
+            print(f"NaN in spearman loss at epoch {self.current_epoch}")
+    
         self.spearman_corr = -self.spearman_loss
         
         # Stabilized biological penalty
         residuals = y_pred - y_true
-        penalty_term = residuals @ self.gene_cov
+        with torch.autocast(device_type='cuda', dtype=torch.float16):
+            penalty_term = residuals @ self.gene_cov
         biological_penalty = torch.sum(penalty_term * residuals) / penalty_term.numel()  # Normalized
-        bio_weight = 0.001  # Reduced weight
+        bio_weight = 0.005  # Reduced weight
+        alpha_val = 1 - (self.current_epoch/self.num_epochs)**2
+        alpha = torch.clamp(torch.tensor(alpha_val, device=self.device), 0.2, 0.8)
         
-        alpha = torch.sigmoid((self.mse_loss - 0.1) * 5)
         l2_penalty = 1e-4 * sum(p.norm(2) for p in self.parameters())
         
         return (alpha * self.mse_loss + 
@@ -94,11 +107,17 @@ class GeneExpressionAutoencoder(nn.Module):
         test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
 
         # Define optimizer and scaler
-        optimizer = torch.optim.Adam(self.parameters(), lr=lr, weight_decay=1e-4)
+        optimizer = torch.optim.AdamW(self.parameters(), lr=3e-4, weight_decay=1e-4)  # Higher initial LR
+        scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            optimizer, 
+            max_lr=5e-4,  # Peak learning rate
+            total_steps=num_epochs * len(train_loader),
+            pct_start=0.3)        
         scaler = torch.amp.GradScaler()
 
         # Training loop
         for epoch in range(num_epochs):
+            self.current_epoch = epoch
             self.train()
             train_loss = 0
             train_corr = 0
@@ -138,6 +157,7 @@ class GeneExpressionAutoencoder(nn.Module):
                 
                 scaler.step(optimizer)
                 scaler.update()
+                scheduler.step()
                 
                 train_loss += loss.item()
                 train_corr += self.spearman_corr
@@ -186,7 +206,8 @@ class GeneExpressionAutoencoder(nn.Module):
             print(f"Train Loss: {train_loss:.4f} | MSE: {train_mse_loss:.4f} | Spearman: {train_corr:.4f}")
             print(f"Test Loss: {test_loss:.4f} | MSE: {test_mse_loss:.4f} | Soft Spearman: {test_corr:.4f}")
             print(f"Hard Spearman: {hard_spearman:.4f} | Grad Norm: {avg_grad_norm:.4f}")
-
+            print(f"Current LR: {scheduler.get_last_lr()[0]:.2e}")  # Add to batch loop
+            
             # Save checkpoint
             self.save_weights('resources', epoch+1, flavor, hard_spearman)
 
