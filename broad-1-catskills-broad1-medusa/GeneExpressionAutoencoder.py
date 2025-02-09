@@ -222,60 +222,52 @@ class ResNetDecoder(nn.Module):
         super().__init__()
         # Expanded input projection
         self.input_proj = nn.Sequential(
-            nn.Linear(input_dim, 2048),  # Increased capacity
+            nn.Linear(input_dim, 2048),
             nn.GELU(),
             nn.Linear(2048, 1024),
             nn.LayerNorm(1024)
         )
         
         # Enhanced convolutional blocks
-        self.conv1 = nn.Conv1d(1, 512, kernel_size=9, stride=2, padding=4)  # Wider initial channels
+        self.conv1 = nn.Conv1d(1, 512, kernel_size=9, stride=2, padding=4)
         self.bn1 = nn.BatchNorm1d(512)
         
         # Modified layer dimensions
         self.layer1 = self._make_layer(512, 512, 4, use_attention=True)
         self.layer2 = self._make_layer(512, 1024, 4, stride=2)
         self.layer3 = self._make_layer(1024, 2048, 4, stride=2)
-        self.layer4 = self._make_layer(2048, 4096, 4, stride=2)  # Increased capacity
+        self.layer4 = self._make_layer(2048, 4096, 4, stride=2)
         
         self.avgpool = nn.AdaptiveAvgPool1d(1)
-        # Modified rank projection
         self.rank_projection = nn.Sequential(
-            nn.Linear(4096, 2048),  # Maintain high-dimensional space
+            nn.Linear(4096, 2048),
             nn.LayerNorm(2048),
             nn.GELU(),
             nn.Dropout(dropout_rate)
         )
-        # Enhanced final layers
-        self.identity_proj = nn.Linear(input_dim, 512)  # Skip connection projection
-        self.final = nn.Linear(2048 + 512, 1024)  # Wider fusion layer
-        self.projection = nn.Linear(1024, output_dim)  # Final dimension adjustment
-        self.skip_scale = nn.Parameter(torch.tensor(0.5))  # Reduced from 1.0
         
+        # Modified skip connection components
+        self.identity_proj = nn.Linear(input_dim, 512)
+        self.final = nn.Linear(2048 + 512, 1024)
+        self.projection = nn.Linear(1024, output_dim)
+        
+        # Adaptive skip connection parameter
+        self.skip_scale = nn.Parameter(torch.ones(1))  # Changed from fixed 0.5
         self._initialize_weights()
 
     def _initialize_weights(self):
         # Initialize convolutional layers
         for m in self.modules():
             if isinstance(m, nn.Conv1d):
-                nn.init.kaiming_normal_(
-                    m.weight, 
-                    mode='fan_out',
-                    nonlinearity='relu'
-                )
+                nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
                 
         # Orthogonal initialization for final layers
-        nn.init.orthogonal_(
-            self.final.weight,
-            gain=nn.init.calculate_gain('relu')
-        )
-        nn.init.orthogonal_(
-            self.projection.weight,
-            gain=nn.init.calculate_gain('linear')
-        )
+        nn.init.orthogonal_(self.final.weight, gain=nn.init.calculate_gain('relu'))
+        nn.init.orthogonal_(self.projection.weight, gain=nn.init.calculate_gain('linear'))
         
-        # Initialize identity projection
+        # Initialize identity projection and skip scale
         nn.init.xavier_uniform_(self.identity_proj.weight)
+        nn.init.constant_(self.skip_scale, 0.65)  # Initialize closer to original value
 
     def _make_layer(self, in_channels, out_channels, num_blocks, stride=1, use_attention=False):
         layers = [ResidualBlock1D(in_channels, out_channels, stride, use_attention)]
@@ -284,7 +276,7 @@ class ResNetDecoder(nn.Module):
         return nn.Sequential(*layers)
 
     def forward(self, x):
-        identity = self.identity_proj(x)  # Projected skip connection
+        identity = self.identity_proj(x)
         x = self.input_proj(x)
         x = x.unsqueeze(1)
         
@@ -298,8 +290,9 @@ class ResNetDecoder(nn.Module):
         x = self.rank_projection(x)
         x = torch.cat([x, identity], dim=1)
         x = self.final(x)
-        return self.skip_scale * self.projection(x)
-
+        
+        # Modified output with adaptive scaling
+        return torch.sigmoid(self.skip_scale) * self.projection(x)
         
 class GeneExpressionAutoencoder(nn.Module):
     def __init__(self,  gene_covariance, decoder_input_dim=320, decoder_output_dim=460):
@@ -358,41 +351,63 @@ class GeneExpressionAutoencoder(nn.Module):
         return -soft_spearman_validation(y_pred, y_true, reg_strength)
 
     def combined_loss(self, y_pred, y_true):
-        # Stabilized label smoothing without prediction feedback
-        y_true = 0.95 * y_true + 0.05 * y_true.mean(dim=0, keepdim=True)
+        # Phase-aware initialization (warmup first 5% of training)
+        training_progress = self.current_epoch / self.num_epochs
+        init_phase = min(1.0, 10 * training_progress)  # 0-10% of training
+    
+        # Stabilized residual calculation
+        target_std = y_true.std(dim=0) + 1e-2
+        pred_std = y_pred.std(dim=0) + 1e-2
+        combined_std = torch.sqrt(0.5*(target_std**2 + pred_std**2))
         
-        # Loss components with numerical safeguards
+        residuals = (y_pred - y_true) / combined_std
+        residuals = residuals.clamp(-3.0, 3.0) * init_phase  # Gradually increase range
+    
+        # Covariance conditioning with precision control
+        self.gene_cov = 0.5 * (self.gene_cov + self.gene_cov.T)
+        penalty_term = (residuals.to(torch.float64) @ self.gene_cov.to(torch.float64)) * residuals.to(torch.float64)
+        
+        # Dynamic biological penalty clamping
+        clamp_max = 3.0 + 2.0*(1 - init_phase)  # Start at 5.0, decay to 3.0
+        self.biological_penalty = torch.clamp(penalty_term.mean(), -clamp_max, clamp_max).to(torch.float32)
+    
+        # Phase-dependent loss components
         self.mse_loss = self.mse_loss_fn(y_pred, y_true)
         spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
         self.spearman_corr = -spearman_loss.clamp(-1.0, 1.0)
+    
+        # Gradual loss weighting
+        bio_weight = 0.1 * init_phase  # Ramp up from 0 to 0.3
+        mse_weight = 1.0 - 0.7*init_phase  # Start dominant, then reduce
         
-        # Enhanced residual processing
-        residuals = (y_pred - y_true) / (y_true.std(dim=0) + 1e-2)  # Reduced sensitivity
-        residuals = torch.tanh(residuals)  # No scaling - wider error tolerance
-        
-        # Covariance conditioning with precision control
-        self.gene_cov = 0.5 * (self.gene_cov + self.gene_cov.T)  # Force symmetry
-        penalty_term = (residuals.to(torch.float64) @ self.gene_cov.to(torch.float64)) * residuals.to(torch.float64)
-        self.biological_penalty = torch.clamp(penalty_term.mean(), -5.0, 5.0).to(torch.float32)
-        
-        # Dynamic loss weighting
-        bio_weight = 0.1 + 0.4*(1 - self.current_epoch/self.num_epochs)  # 0.5→0.1
-        mse_weight = 1 - bio_weight
-        ortho_weight = 0.0001 * (self.current_epoch/50)  # Delayed introduction
-
-        # Orthogonality constraint with gradient blocking
+        # Stabilized orthogonality constraint
         gene_emb = F.normalize(self.decoder.final.weight, p=2, dim=1)
         cov = torch.mm(gene_emb, gene_emb.T)
         identity = torch.eye(cov.size(0), device=cov.device)
-        self.ortho_loss = 0.02 * torch.norm(cov - identity, p='fro')
-        if self.ortho_loss > 0.05:  # Earlier gradient blocking
-            self.ortho_loss = self.ortho_loss.detach()
+        ortho_weight = 0.001 * (init_phase ** 0.5)  # Smooth ramp-up
+        self.ortho_loss = ortho_weight * torch.norm(cov * (1 - identity), p='nuc')
+    
+        # Rank alignment with warmup
+        if training_progress > 0.1:  # Only activate after 10% of training
+            soft_reg_strength = 0.1 + 0.3*training_progress
+            soft_ranks = soft_rank(y_pred, soft_reg_strength)
+            with torch.no_grad():
+                hard_ranks = torch.tensor(
+                    rankdata(y_pred.detach().cpu().numpy(), axis=1),
+                    device=y_pred.device,
+                    dtype=torch.float32
+                )
+            rank_align = F.mse_loss(soft_ranks, hard_ranks)
+        else:
+            rank_align = torch.tensor(0.0, device=y_pred.device)
+    
+        return (
+            mse_weight * self.mse_loss +
+            bio_weight * self.biological_penalty +
+            self.ortho_loss +
+            0.2 * rank_align * min(1.0, 10*(training_progress-0.1))
+        )
 
-        return (mse_weight * self.mse_loss +
-                bio_weight * self.biological_penalty +
-                0.0005 * self.ortho_loss)
-
- 
     def fit(self, X, y, batch_size=512, num_epochs=100, log_dir='./resources', flavor='all'):
         self.num_epochs = num_epochs
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -421,9 +436,9 @@ class GeneExpressionAutoencoder(nn.Module):
         )    
         
         # Optimizer configuration
-        optimizer = optim.AdamW(self.parameters(), lr=2e-4)  # Increased from 1e-4
-        warmup = LinearLR(optimizer, start_factor=0.1, total_iters=10)  
-        decay = CosineAnnealingLR(optimizer, T_max=num_epochs-50)
+        optimizer = optim.AdamW(self.parameters(), lr=5e-4, betas=(0.95, 0.999))
+        warmup = LinearLR(optimizer, start_factor=0.01, total_iters=20)
+        decay = CosineAnnealingLR(optimizer, T_max=num_epochs-40, eta_min=1e-5)
         scheduler = ChainedScheduler([warmup, decay])
         scaler = torch.amp.GradScaler(enabled=True)
 
@@ -457,7 +472,6 @@ class GeneExpressionAutoencoder(nn.Module):
                 
                 scaler.step(optimizer)
                 scaler.update()
-                scheduler.step()
                 
                 # Metrics collection
                 epoch_loss += loss.item()
@@ -474,7 +488,8 @@ class GeneExpressionAutoencoder(nn.Module):
                             if p.grad is not None]
                     max_grad = max(grads) if grads else 0.0
                     print(f"Max grad: {max_grad:.6f}")
-        
+            scheduler.step()
+            
             # Validation
             self.eval()
             test_preds, test_targets = [], []
@@ -494,8 +509,7 @@ class GeneExpressionAutoencoder(nn.Module):
             print(f"\n\nEPOCH {epoch+1}/{num_epochs}: Train Loss: {avg_loss:.4f} | Hard Spearman: {hard_spearman:.4f} | LR: {scheduler.get_last_lr()[0]:.2e}\n")
         
             # Checkpointing
-            if epoch % 10 == 0:
-                self.save_weights(log_dir, epoch+1, flavor, hard_spearman)
+            self.save_weights(log_dir, epoch+1, flavor, hard_spearman)
         
     def predict(self, X_batch):
         self.eval()
