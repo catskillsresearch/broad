@@ -302,7 +302,7 @@ class ResNetDecoder(nn.Module):
 
         
 class GeneExpressionAutoencoder(nn.Module):
-    def __init__(self, decoder_input_dim=320, decoder_output_dim=460):
+    def __init__(self,  gene_covariance, decoder_input_dim=320, decoder_output_dim=460):
         super().__init__()
         self.encoder = CustomEncoder(decoder_input_dim)
         self.decoder = ResNetDecoder(decoder_input_dim, decoder_output_dim)
@@ -315,6 +315,39 @@ class GeneExpressionAutoencoder(nn.Module):
         # Verify decoder structure
         if not hasattr(self.decoder, 'input_proj') or len(self.decoder.input_proj) < 1:
             raise ValueError("Decoder missing required input_proj component")
+
+        self.register_buffer('gene_cov_orig', torch.tensor(gene_covariance, dtype=torch.float32))
+        self.min_eigen = nn.Parameter(torch.tensor(0.3))  # Learnable bounds
+        self.max_eigen = nn.Parameter(torch.tensor(3.0))
+
+    def update_covariance(self):
+        with torch.no_grad():
+            # Get original covariance matrix in double precision
+            cov_f64 = self.gene_cov_orig.to(torch.float64)
+            
+            # Symmetrize and regularize
+            cov_f64 = 0.5 * (cov_f64 + cov_f64.T) + 1e-3 * torch.eye(
+                cov_f64.size(0),  # Dimension from covariance matrix
+                device=cov_f64.device,  # Match device
+                dtype=torch.float64
+            )
+            
+            # Eigen decomposition
+            L, Q = torch.linalg.eigh(cov_f64)
+            
+            # Dynamic eigenvalue clamping
+            min_val = 0.3 + 0.2 * (1 - self.current_epoch/self.num_epochs)
+            max_val = 3.0 - 1.0 * (self.current_epoch/self.num_epochs)
+            L_clamped = torch.clamp(L, min=min_val, max=max_val)
+            
+            # Reconstruct regularized covariance matrix
+            reconstructed = Q @ torch.diag(L_clamped) @ Q.T
+            
+            # Store as float32 for training stability
+            self.gene_cov = torch.nan_to_num(
+                reconstructed.to(torch.float32),
+                nan=0.0, posinf=3.0, neginf=-3.0
+            )
 
     def forward(self, x):
         return self.decoder(self.encoder(x))
@@ -336,7 +369,6 @@ class GeneExpressionAutoencoder(nn.Module):
         # Enhanced residual processing
         residuals = (y_pred - y_true) / (y_true.std(dim=0) + 1e-2)  # Reduced sensitivity
         residuals = torch.tanh(residuals)  # No scaling - wider error tolerance
-        
         
         # Covariance conditioning with precision control
         self.gene_cov = 0.5 * (self.gene_cov + self.gene_cov.T)  # Force symmetry
@@ -361,24 +393,10 @@ class GeneExpressionAutoencoder(nn.Module):
                 0.0005 * self.ortho_loss)
 
  
-    def fit(self, X, y, gene_covariance, batch_size=512, num_epochs=100, log_dir='./resources', flavor='all'):
+    def fit(self, X, y, batch_size=512, num_epochs=100, log_dir='./resources', flavor='all'):
         self.num_epochs = num_epochs
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
-
-        # Enhanced covariance processing
-        self.gene_cov = torch.tensor(gene_covariance, dtype=torch.float32, device=self.device)
-        with torch.no_grad():
-            # High-precision stabilization
-            cov_f64 = self.gene_cov.to(torch.float64)
-            cov_f64 = 0.5 * (cov_f64 + cov_f64.T) + 1e-3 * torch.eye(cov_f64.size(0), device=self.device)
-            L, Q = torch.linalg.eigh(cov_f64)
-            L_clamped = torch.clamp(L, min=0.1, max=5.0)  # Initial phase
-            reconstructed = Q @ torch.diag(L_clamped) @ Q.T
-            self.gene_cov = torch.nan_to_num(
-                reconstructed.to(torch.float32),
-                nan=0.0, posinf=1e3, neginf=-1e3
-            )
 
         # Data handling
         self.data_mean = torch.tensor(X.mean(axis=(0,1,2)), device=self.device)
@@ -413,6 +431,9 @@ class GeneExpressionAutoencoder(nn.Module):
         total_batches = len(train_loader)
         for epoch in range(num_epochs):
             self.current_epoch = epoch
+            self.eval()  # Enter evaluation mode for covariance update
+            with torch.no_grad():
+                self.update_covariance()
             self.train()
             epoch_loss = 0.0
             for batch_idx, (X_batch, y_batch) in enumerate(train_loader, 1):

@@ -19,8 +19,8 @@ def train_me(config, X, y, genecov, diagnosis='UC_NI', batch_size=2000, lr=9.8e-
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model_fn = f'resources/{diagnosis}.pt'
     print('model_fn', model_fn)
-    gan = GeneExpressionAutoencoder()#.load_weights(model_fn).to(device).eval()
-    gan.fit(X, y, genecov, batch_size=batch_size, num_epochs=num_epochs, flavor=diagnosis)
+    gan = GeneExpressionAutoencoder(genecov)#.load_weights(model_fn).to(device).eval()
+    gan.fit(X, y, batch_size=batch_size, num_epochs=num_epochs, flavor=diagnosis)
 
 if __name__ == "__main__":
     from omegaconf import OmegaConf
