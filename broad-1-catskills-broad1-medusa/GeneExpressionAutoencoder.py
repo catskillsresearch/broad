@@ -230,7 +230,7 @@ class GeneExpressionAutoencoder(nn.Module):
         cov = torch.mm(gene_emb, gene_emb.T)
         # Fixed implementation
         identity = torch.eye(cov.size(0), device=cov.device)
-        self.ortho_loss = 0.1 * torch.norm(cov - identity, p='fro')
+        self.ortho_loss = 0.2 * torch.norm(cov - identity, p='fro')
 
         return (mse_weight * self.mse_loss +
                 bio_weight * self.biological_penalty +
@@ -244,23 +244,47 @@ class GeneExpressionAutoencoder(nn.Module):
         
         # Gene covariance processing
         assert not np.isnan(gene_covariance).any(), "NaN values in gene covariance matrix"
-        # Modified gene covariance processing
+        # Revised gene covariance processing with improved stabilization
         self.gene_cov = torch.tensor(gene_covariance, dtype=torch.float32, device=self.device)
-        self.gene_cov += 1e-1 * torch.eye(self.gene_cov.size(0), device=self.device)
-        L, Q = torch.linalg.eigh(self.gene_cov)
-        L_clipped = torch.clamp(L, min=0.5, max=5) 
-        self.gene_cov = Q @ torch.diag(L_clipped) @ Q.T
-        self.gene_cov = torch.nan_to_num(self.gene_cov)
         
-        # Explicit FP32 precision for covariance matrix
-        self.gene_cov = self.gene_cov.to(torch.float32)
+        # Enhanced numerical conditioning
+        self.gene_cov = 0.5 * (self.gene_cov + self.gene_cov.T)  # Force symmetry
+        self.gene_cov += 1e-3 * torch.eye(self.gene_cov.size(0), device=self.device)  # Increased from 1e-1
         
+        # High-precision decomposition with stabilization
+        with torch.no_grad():
+            # Convert to float64 for precise decomposition
+            cov_f64 = self.gene_cov.to(torch.float64)
+            L, Q = torch.linalg.eigh(cov_f64)
+            
+            # Eigenvalue clamping with biological constraints
+            L_clipped = torch.clamp(L, min=0.3, max=7.0)  # Wider safe range than 0.5-5
+            reconstructed = Q @ torch.diag(L_clipped) @ Q.T
+            
+            # Add secondary stabilization
+            reconstructed += 1e-5 * torch.eye(reconstructed.size(0), device=self.device, dtype=torch.float64)
+            
+            # Convert back to float32 with numerical safety
+            self.gene_cov = torch.nan_to_num(
+                reconstructed.to(torch.float32),
+                nan=0.0, posinf=1e3, neginf=-1e3
+            )
+        
+        # Final validation checks
+        assert not torch.isnan(self.gene_cov).any(), "NaN in final covariance matrix"
+        assert torch.allclose(self.gene_cov, self.gene_cov.T, atol=1e-4), "Asymmetric covariance matrix"
+                
         # Data normalization setup
         self.data_mean = torch.tensor(X.mean(axis=(0,1,2)), device=self.device)
         self.data_std = torch.tensor(X.std(axis=(0,1,2)), device=self.device)
         
         # Dataset preparation
-        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.1, random_state=42)
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, 
+            y, 
+            test_size=0.2, 
+            random_state=42   # Reproducibility
+        )
         train_loader = DataLoader(
             TensorDataset(torch.from_numpy(X_train).permute(0,3,1,2).float(),
                          torch.from_numpy(y_train).float()),
@@ -274,9 +298,9 @@ class GeneExpressionAutoencoder(nn.Module):
     
         optimizer = optim.AdamW(self.parameters(), lr=5e-4, weight_decay=1e-3)
         scheduler = ChainedScheduler([
-                        LinearLR(optimizer, start_factor=0.01, total_iters=50),
-                        CosineAnnealingLR(optimizer, T_max=500, eta_min=1e-6)
-                    ])
+            LinearLR(optimizer, start_factor=0.1, total_iters=15),
+            CosineAnnealingLR(optimizer, T_max=50, eta_min=1e-6)
+        ])
         scaler = torch.amp.GradScaler('cuda', enabled=True)
     
         # Training loop
@@ -391,6 +415,7 @@ class GeneExpressionAutoencoder(nn.Module):
     
     def load_weights(self, path):
         """Advanced weight loading with architecture validation"""
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         checkpoint = torch.load(path, map_location=self.device)
         
         # Check architecture compatibility
@@ -411,3 +436,4 @@ class GeneExpressionAutoencoder(nn.Module):
         self.gene_cov = checkpoint['gene_cov'].to(self.device)
         self.data_mean = checkpoint['data_mean'].to(self.device)
         self.data_std = checkpoint['data_std'].to(self.device)
+        return self
