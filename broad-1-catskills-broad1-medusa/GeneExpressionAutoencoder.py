@@ -201,6 +201,9 @@ class GeneExpressionAutoencoder(nn.Module):
         return -soft_spearman_validation(y_pred, y_true, regularization_strength=0.9)
 
     def combined_loss(self, y_pred, y_true):
+        # Label smoothing for biological targets (add this line)
+        y_true = 0.85 * y_true + 0.15 * y_pred.detach()  # <-- ADD HERE
+        
         # Loss components
         self.mse_loss = self.mse_loss_fn(y_pred, y_true)
         spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
@@ -212,16 +215,15 @@ class GeneExpressionAutoencoder(nn.Module):
         residuals = torch.clamp(residuals, min=-3, max=3)  # Prevent outlier domination
         
         # Numerical conditioning
-        y_true = y_true + 1e-6 * torch.randn_like(y_true)  # Keep small noise for denoising
-        self.gene_cov = self.gene_cov.to(torch.float64).clamp(min=-1e2, max=1e2)  # Gentle clamping
+        y_true = y_true + 1e-6 * torch.randn_like(y_true)  # Existing noise
+        self.gene_cov = self.gene_cov.to(torch.float64).clamp(min=-1e2, max=1e2)
         
         penalty_term = (residuals.to(torch.float64) @ self.gene_cov) * residuals.to(torch.float64)
-        penalty_term = torch.nan_to_num(penalty_term, nan=0.0, posinf=1e3, neginf=-1e3)
-
-        self.biological_penalty = penalty_term.mean().clamp(max=1e3, min=-1e3)  # Bidirectional clamping
+        self.biological_penalty = torch.nan_to_num(penalty_term, nan=0.0).mean()
+        print(f"Target range: {y_true.min().item():.3f}-{y_true.max().item():.3f}")
         
         # Adaptive loss balancing
-        bio_weight = 0.5 + 0.4 * (1 - epoch/200) 
+        bio_weight = 0.5 + 0.4 * (1 - self.current_epoch/200) 
         mse_weight = 1 - bio_weight
         
         gene_emb = F.normalize(self.decoder.final.weight, p=2, dim=1)
@@ -248,6 +250,7 @@ class GeneExpressionAutoencoder(nn.Module):
         # Enhanced numerical conditioning
         self.gene_cov = 0.5 * (self.gene_cov + self.gene_cov.T)  # Force symmetry
         self.gene_cov += 1e-3 * torch.eye(self.gene_cov.size(0), device=self.device)  # Increased from 1e-1
+        self.gene_cov = self.gene_cov * (torch.rand_like(self.gene_cov) > 0.1).float()
         
         # High-precision decomposition with stabilization
         with torch.no_grad():
@@ -332,7 +335,7 @@ class GeneExpressionAutoencoder(nn.Module):
                 with torch.no_grad():
                     grad_norm = torch.nn.utils.clip_grad_norm_(
                                 self.parameters(),
-                                max_norm=0.5,  # From 1.0
+                                max_norm=0.3,
                                 error_if_nonfinite=False
                             )
                                                                 
