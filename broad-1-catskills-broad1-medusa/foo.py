@@ -17,7 +17,7 @@ def train_me(config, X, y, genecov, diagnosis='UC_NI', batch_size=2000, lr=9.8e-
     except:
         epoch = diagnosis
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    gan = GeneExpressionAutoencoder().load_weights('resources/UC_I_0.284771.pt') 
+    gan = GeneExpressionAutoencoder() # .load_weights('resources/UC_I_0.284771.pt') 
     gan.fit(X, y, genecov, batch_size=batch_size, num_epochs=num_epochs, flavor=diagnosis)
 
 if __name__ == "__main__":
@@ -28,4 +28,4 @@ if __name__ == "__main__":
     for diagnosis in diagnoses[0:1]:
         mask = diagnosis_mask[diagnosis]
         X, y, genecov = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis], gene_covariance[diagnosis]
-        train_me(config, X, y, genecov, diagnosis, num_epochs=1, batch_size=500) # 1300)
+        train_me(config, X, y, genecov, diagnosis, num_epochs=1, batch_size=1200)

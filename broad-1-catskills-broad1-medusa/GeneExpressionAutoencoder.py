@@ -221,8 +221,7 @@ class GeneExpressionAutoencoder(nn.Module):
         self.biological_penalty = penalty_term.mean().clamp(max=1e3, min=-1e3)  # Bidirectional clamping
         
         # Adaptive loss balancing
-        current_epoch_factor = min(1.0, self.current_epoch/10)  # Gradual bio focus
-        bio_weight = 0.5 * current_epoch_factor
+        bio_weight = 0.5 + 0.4 * (1 - epoch/200) 
         mse_weight = 1 - bio_weight
         
         gene_emb = F.normalize(self.decoder.final.weight, p=2, dim=1)
@@ -297,10 +296,11 @@ class GeneExpressionAutoencoder(nn.Module):
         )
     
         optimizer = optim.AdamW(self.parameters(), lr=5e-4, weight_decay=1e-3)
-        scheduler = ChainedScheduler([
-            LinearLR(optimizer, start_factor=0.1, total_iters=15),
-            CosineAnnealingLR(optimizer, T_max=45, eta_min=1e-5)
-        ])
+        scheduler = CosineAnnealingLR(
+                optimizer, 
+                T_max=50,  # Reset every 50 epochs
+                eta_min=1e-5
+            )
         scaler = torch.amp.GradScaler('cuda', enabled=True)
     
         # Training loop
@@ -331,11 +331,11 @@ class GeneExpressionAutoencoder(nn.Module):
                 scaler.unscale_(optimizer)  # Unscale before clipping
                 with torch.no_grad():
                     grad_norm = torch.nn.utils.clip_grad_norm_(
-                        self.parameters(),
-                        max_norm=0.8,
-                        error_if_nonfinite=False
-                    )
-                                    
+                                self.parameters(),
+                                max_norm=0.5,  # From 1.0
+                                error_if_nonfinite=False
+                            )
+                                                                
                 # Check for invalid gradients
                 if not torch.isfinite(grad_norm):
                     print(f"Batch {batch_idx}: Invalid gradients - skipping update")
