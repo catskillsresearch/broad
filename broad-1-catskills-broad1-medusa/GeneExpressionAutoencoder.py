@@ -142,22 +142,21 @@ class ResNetDecoder(nn.Module):
         self._initialize_weights()
 
     def _initialize_weights(self):
-        # Kaiming init for final layer with GELU compatibility
-        nn.init.kaiming_normal_(
-            self.final.weight,
-            mode='fan_out',
-            nonlinearity='relu'  # Changed from 'gelu'
-        )
-            
-        # Initialize other components
+        # Initialize other components first
         for m in self.modules():
             if isinstance(m, nn.Conv1d):
                 nn.init.kaiming_normal_(
                     m.weight, 
                     mode='fan_out',
-                    nonlinearity='relu'  # Match decoder activation
+                    nonlinearity='relu'
                 )
                 
+        # Final layer initialization - REPLACE Kaiming with Orthogonal
+        nn.init.orthogonal_(
+            self.final.weight,
+            gain=nn.init.calculate_gain('relu')  # Critical for ReLU compatibility
+        )
+
     def _make_layer(self, in_channels, out_channels, num_blocks, stride=1, use_attention=False):
         layers = [ResidualBlock1D(in_channels, out_channels, stride, use_attention)]
         for _ in range(1, num_blocks):
@@ -230,7 +229,7 @@ class GeneExpressionAutoencoder(nn.Module):
         cov = torch.mm(gene_emb, gene_emb.T)
         # Fixed implementation
         identity = torch.eye(cov.size(0), device=cov.device)
-        self.ortho_loss = 0.2 * torch.norm(cov - identity, p='fro')
+        self.ortho_loss = 0.05 * torch.norm(cov - identity, p='fro')
 
         return (mse_weight * self.mse_loss +
                 bio_weight * self.biological_penalty +
@@ -241,12 +240,12 @@ class GeneExpressionAutoencoder(nn.Module):
         # Device initialization
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.to(self.device)
-        
+
         # Gene covariance processing
         assert not np.isnan(gene_covariance).any(), "NaN values in gene covariance matrix"
         # Revised gene covariance processing with improved stabilization
         self.gene_cov = torch.tensor(gene_covariance, dtype=torch.float32, device=self.device)
-        
+        I = torch.eye(self.gene_cov.size(0), device=self.device)  # <
         # Enhanced numerical conditioning
         self.gene_cov = 0.5 * (self.gene_cov + self.gene_cov.T)  # Force symmetry
         self.gene_cov += 1e-3 * torch.eye(self.gene_cov.size(0), device=self.device)  # Increased from 1e-1
@@ -258,8 +257,9 @@ class GeneExpressionAutoencoder(nn.Module):
             L, Q = torch.linalg.eigh(cov_f64)
             
             # Eigenvalue clamping with biological constraints
-            L_clipped = torch.clamp(L, min=0.3, max=7.0)  # Wider safe range than 0.5-5
+            L_clipped = torch.clamp(L, min=0.8, max=3)  # Tighter than 0.5-5
             reconstructed = Q @ torch.diag(L_clipped) @ Q.T
+            self.gene_cov = Q @ (torch.diag(L_clipped) + 1e-4 * I) @ Q.T
             
             # Add secondary stabilization
             reconstructed += 1e-5 * torch.eye(reconstructed.size(0), device=self.device, dtype=torch.float64)
@@ -299,7 +299,7 @@ class GeneExpressionAutoencoder(nn.Module):
         optimizer = optim.AdamW(self.parameters(), lr=5e-4, weight_decay=1e-3)
         scheduler = ChainedScheduler([
             LinearLR(optimizer, start_factor=0.1, total_iters=15),
-            CosineAnnealingLR(optimizer, T_max=50, eta_min=1e-6)
+            CosineAnnealingLR(optimizer, T_max=45, eta_min=1e-5)
         ])
         scaler = torch.amp.GradScaler('cuda', enabled=True)
     
