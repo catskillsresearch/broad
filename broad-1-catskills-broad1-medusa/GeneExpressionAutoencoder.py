@@ -315,98 +315,43 @@ class GeneExpressionAutoencoder(nn.Module):
 
     def update_covariance(self):
         with torch.no_grad():
-            # Get original covariance matrix in double precision
-            cov_f64 = self.gene_cov_orig.to(torch.float64)
+            # Ensure all operations stay on original tensor's device
+            device = self.gene_cov_orig.device  # Get device from registered buffer
             
-            # Symmetrize and regularize
+            cov_f64 = self.gene_cov_orig.to(torch.float64)  # Maintain device
             cov_f64 = 0.5 * (cov_f64 + cov_f64.T) + 1e-3 * torch.eye(
-                cov_f64.size(0),  # Dimension from covariance matrix
-                device=cov_f64.device,  # Match device
+                cov_f64.size(0), 
+                device=device,  # Critical fix: specify device
                 dtype=torch.float64
             )
             
-            # Eigen decomposition
             L, Q = torch.linalg.eigh(cov_f64)
-            
-            # Dynamic eigenvalue clamping
-            min_val = 0.3 + 0.2 * (1 - self.current_epoch/self.num_epochs)
-            max_val = 3.0 - 1.0 * (self.current_epoch/self.num_epochs)
-            L_clamped = torch.clamp(L, min=min_val, max=max_val)
-            
-            # Reconstruct regularized covariance matrix
+            L_clamped = torch.clamp(L, min=0.4, max=2.8)
             reconstructed = Q @ torch.diag(L_clamped) @ Q.T
             
-            # Store as float32 for training stability
-            self.gene_cov = torch.nan_to_num(
-                reconstructed.to(torch.float32),
-                nan=0.0, posinf=3.0, neginf=-3.0
-            )
-
+            self.gene_cov = reconstructed.to(torch.float32)  # Keep on same device
+            
     def forward(self, x):
         return self.decoder(self.encoder(x))
 
     def spearman_correlation_loss(self, y_pred, y_true):
         # Dynamic regularization strength
-        reg_strength = 1.0 - 0.9*(self.current_epoch/self.num_epochs)  # 1.0→0.1
+        reg_strength =1.5 - 1.4*(self.current_epoch/self.num_epochs) 
         return -soft_spearman_validation(y_pred, y_true, reg_strength)
 
     def combined_loss(self, y_pred, y_true):
-        # Phase-aware initialization (warmup first 5% of training)
-        training_progress = self.current_epoch / self.num_epochs
-        init_phase = min(1.0, 10 * training_progress)  # 0-10% of training
-    
-        # Stabilized residual calculation
-        target_std = y_true.std(dim=0) + 1e-2
-        pred_std = y_pred.std(dim=0) + 1e-2
-        combined_std = torch.sqrt(0.5*(target_std**2 + pred_std**2))
-        
-        residuals = (y_pred - y_true) / combined_std
-        residuals = residuals.clamp(-3.0, 3.0) * init_phase  # Gradually increase range
-    
-        # Covariance conditioning with precision control
-        self.gene_cov = 0.5 * (self.gene_cov + self.gene_cov.T)
-        penalty_term = (residuals.to(torch.float64) @ self.gene_cov.to(torch.float64)) * residuals.to(torch.float64)
-        
-        # Dynamic biological penalty clamping
-        clamp_max = 3.0 + 2.0*(1 - init_phase)  # Start at 5.0, decay to 3.0
-        self.biological_penalty = torch.clamp(penalty_term.mean(), -clamp_max, clamp_max).to(torch.float32)
-    
-        # Phase-dependent loss components
+        # Simplified loss components
         self.mse_loss = self.mse_loss_fn(y_pred, y_true)
-        spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
-        self.spearman_corr = -spearman_loss.clamp(-1.0, 1.0)
-    
-        # Gradual loss weighting
-        bio_weight = 0.1 * init_phase  # Ramp up from 0 to 0.3
-        mse_weight = 1.0 - 0.7*init_phase  # Start dominant, then reduce
         
-        # Stabilized orthogonality constraint
-        gene_emb = F.normalize(self.decoder.final.weight, p=2, dim=1)
-        cov = torch.mm(gene_emb, gene_emb.T)
-        identity = torch.eye(cov.size(0), device=cov.device)
-        ortho_weight = 0.001 * (init_phase ** 0.5)  # Smooth ramp-up
-        self.ortho_loss = ortho_weight * torch.norm(cov * (1 - identity), p='nuc')
-    
-        # Rank alignment with warmup
-        if training_progress > 0.1:  # Only activate after 10% of training
-            soft_reg_strength = 0.1 + 0.3*training_progress
-            soft_ranks = soft_rank(y_pred, soft_reg_strength)
-            with torch.no_grad():
-                hard_ranks = torch.tensor(
-                    rankdata(y_pred.detach().cpu().numpy(), axis=1),
-                    device=y_pred.device,
-                    dtype=torch.float32
-                )
-            rank_align = F.mse_loss(soft_ranks, hard_ranks)
-        else:
-            rank_align = torch.tensor(0.0, device=y_pred.device)
-    
-        return (
-            mse_weight * self.mse_loss +
-            bio_weight * self.biological_penalty +
-            self.ortho_loss +
-            0.2 * rank_align * min(1.0, 10*(training_progress-0.1))
-        )
+        # Reactivated biological penalty
+        residuals = (y_pred - y_true) / y_true.std()
+        penalty = (residuals @ self.gene_cov) * residuals
+        self.bio_penalty = penalty.mean().clamp(-2.5, 2.5)
+        
+        # Focused rank alignment
+        self.spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
+        
+        return 0.7*self.mse_loss + 0.3*self.bio_penalty + 0.2*self.spearman_loss
 
     def fit(self, X, y, batch_size=512, num_epochs=100, log_dir='./resources', flavor='all'):
         self.num_epochs = num_epochs
@@ -436,10 +381,8 @@ class GeneExpressionAutoencoder(nn.Module):
         )    
         
         # Optimizer configuration
-        optimizer = optim.AdamW(self.parameters(), lr=5e-4, betas=(0.95, 0.999))
-        warmup = LinearLR(optimizer, start_factor=0.01, total_iters=20)
-        decay = CosineAnnealingLR(optimizer, T_max=num_epochs-40, eta_min=1e-5)
-        scheduler = ChainedScheduler([warmup, decay])
+        optimizer = optim.AdamW(self.parameters(), lr=3e-4, betas=(0.95, 0.99))
+        scheduler = CosineAnnealingLR(optimizer, T_max=num_epochs, eta_min=1e-5)
         scaler = torch.amp.GradScaler(enabled=True)
 
         # Training loop with enhanced gradient control
@@ -460,11 +403,11 @@ class GeneExpressionAutoencoder(nn.Module):
                     loss = self.combined_loss(y_pred, y_batch)
 
                 optimizer.zero_grad(set_to_none=True)
-                scaler.scale(loss).backward()
+                scaler.scale(loss).backward(create_graph=True)
                 
                 # Value-based gradient clipping
                 scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(self.parameters(), 2.0)
+                torch.nn.utils.clip_grad_norm_(self.parameters(), 1.5)
                 if batch_idx < 20:  # Allow early exploration
                     for p in self.decoder.parameters():
                         if p.grad is not None: 
@@ -476,18 +419,16 @@ class GeneExpressionAutoencoder(nn.Module):
                 # Metrics collection
                 epoch_loss += loss.item()
 
-                # Batch logging
-                current_lr = optimizer.param_groups[0]['lr']
-                print(f"\nBatch {batch_idx}/{total_batches}. Loss: {loss.item():.4f} | MSE: {self.mse_loss.item():.4f} | Spearman: {self.spearman_corr.item():.4f}")
-                print(f"BioPenalty: {self.biological_penalty.item():.1f} | Ortho Loss: {self.ortho_loss.item():.4f} | LR: {current_lr:.2e}")
-                
                 # Gradient monitoring
                 with torch.no_grad():
                     grads = [p.grad.abs().max().item() 
                             for p in self.parameters() 
                             if p.grad is not None]
                     max_grad = max(grads) if grads else 0.0
-                    print(f"Max grad: {max_grad:.6f}")
+
+                # Batch logging
+                current_lr = optimizer.param_groups[0]['lr']
+                print(f"Batch {batch_idx}/{total_batches}. Loss: {loss.item():.4f} | Spearman: {-self.spearman_loss.item():.4f} | MSE: {self.mse_loss.item():.4f}  | LR: {current_lr:.2e} | Max grad: {max_grad:.6f}")
             scheduler.step()
             
             # Validation
@@ -554,4 +495,5 @@ class GeneExpressionAutoencoder(nn.Module):
         self.gene_cov = checkpoint['gene_cov'].to(self.device)
         self.data_mean = checkpoint['data_mean'].to(self.device)
         self.data_std = checkpoint['data_std'].to(self.device)
+        print('loaded', path)
         return self
