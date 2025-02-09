@@ -10,15 +10,18 @@ from tqdm.auto import tqdm
 from relabel import relabel
 import warnings
 warnings.filterwarnings("ignore", message="You are using `torch.load` with `weights_only=False`")
+from hydra import hydra
 
 def make_predictions(config, model_directory_path, predictions_file, patches_file, sample_id, batch_size):
+    diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
     diagnosis = relabel(sample_id)
+    gene_cov = gene_covariance[diagnosis]
     batch_size = 1000
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(config.seed)
     model_fn = f'{model_directory_path}/{diagnosis}.pt'
     print('model_fn', model_fn)
-    gan = GeneExpressionAutoencoder().load_weights(model_fn).to(device).eval()
+    gan = GeneExpressionAutoencoder(gene_cov).load_weights(model_fn).to(device).eval()
     assets, _ = read_assets_from_h5(patches_file)
     X_np = assets['img']
     X = torch.from_numpy(X_np).float()
