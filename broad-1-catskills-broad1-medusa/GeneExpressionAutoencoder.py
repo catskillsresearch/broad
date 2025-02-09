@@ -10,6 +10,7 @@ from soft_spearman_validation import soft_spearman_validation
 from hard_spearman_validation import hard_spearman_validation
 from sklearn.model_selection import train_test_split
 from InvertedResidual import InvertedResidual
+from torch.optim.lr_scheduler import LinearLR, CosineAnnealingLR, ChainedScheduler
 
 class SpatialAttention(nn.Module):
     def __init__(self, in_channels):
@@ -66,26 +67,28 @@ class CustomEncoder(nn.Module):
 class ResidualBlock1D(nn.Module):
     def __init__(self, in_channels, out_channels, stride=1, use_attention=False):
         super().__init__()
-        # Existing convolutional layers
+        
+        # Main convolutional path
         self.conv1 = nn.Conv1d(in_channels, out_channels, 3, stride, 1, bias=False)
         self.bn1 = nn.BatchNorm1d(out_channels)
         self.conv2 = nn.Conv1d(out_channels, out_channels, 3, 1, 1, bias=False)
         self.bn2 = nn.BatchNorm1d(out_channels)
         self.relu = nn.GELU()
-        
-        # Downsample layer remains unchanged
-        self.downsample = nn.Sequential(
-            nn.Conv1d(in_channels, out_channels, 1, stride, bias=False),
-            nn.BatchNorm1d(out_channels)
-        ) if stride != 1 or in_channels != out_channels else None
-        
-        # Modified attention section
+
+        # Downsample layer
+        self.downsample = None
+        if stride != 1 or in_channels != out_channels:
+            self.downsample = nn.Sequential(
+                nn.Conv1d(in_channels, out_channels, 1, stride, bias=False),
+                nn.BatchNorm1d(out_channels)
+            )
+
+        # Attention mechanism
+        self.attention = None
+        self.attn_norm = None
         if use_attention:
             self.attention = nn.MultiheadAttention(out_channels, 4)
-            self.attn_norm = nn.LayerNorm(out_channels)  # Added layer norm
-        else:
-            self.attention = None
-            self.attn_norm = None
+            self.attn_norm = nn.LayerNorm(out_channels)
 
     def forward(self, x):
         identity = x
@@ -99,13 +102,13 @@ class ResidualBlock1D(nn.Module):
         out = self.relu(out)
         
         if self.attention:
-            # Modified attention path with normalization
             out = out.permute(2, 0, 1)  # [seq_len, batch, features]
             attn_out, _ = self.attention(out, out, out)
-            out = self.attn_norm(attn_out + out)  # Residual + norm
+            out = self.attn_norm(attn_out + out)
             out = out.permute(1, 2, 0)  # Back to [batch, features, seq_len]
             
         return out
+
 
 class ResNetDecoder(nn.Module):
     def __init__(self, input_dim, output_dim, dropout_rate=0.3):
@@ -134,8 +137,27 @@ class ResNetDecoder(nn.Module):
             nn.Dropout(dropout_rate)
         )
         self.final = nn.Linear(512 + input_dim, output_dim)
-        self.skip_scale = nn.Parameter(torch.tensor(0.1))
+        self.skip_scale = nn.Parameter(torch.tensor(1.0))
+        # Initialize decoder weights (add this)
+        self._initialize_weights()
 
+    def _initialize_weights(self):
+        # Kaiming init for final layer with GELU compatibility
+        nn.init.kaiming_normal_(
+            self.final.weight,
+            mode='fan_out',
+            nonlinearity='relu'  # Changed from 'gelu'
+        )
+            
+        # Initialize other components
+        for m in self.modules():
+            if isinstance(m, nn.Conv1d):
+                nn.init.kaiming_normal_(
+                    m.weight, 
+                    mode='fan_out',
+                    nonlinearity='relu'  # Match decoder activation
+                )
+                
     def _make_layer(self, in_channels, out_channels, num_blocks, stride=1, use_attention=False):
         layers = [ResidualBlock1D(in_channels, out_channels, stride, use_attention)]
         for _ in range(1, num_blocks):
@@ -156,7 +178,7 @@ class ResNetDecoder(nn.Module):
         x = self.avgpool(x).flatten(1)
         x = self.rank_projection(x)
         x = torch.cat([x, identity], dim=1)
-        return self.final(x)
+        return self.skip_scale * self.final(x)  # Add scaling
         
 class GeneExpressionAutoencoder(nn.Module):
     def __init__(self, decoder_input_dim=320, decoder_output_dim=460):
@@ -185,33 +207,34 @@ class GeneExpressionAutoencoder(nn.Module):
         spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
         self.spearman_corr = -spearman_loss
         
-        # Biological penalty
-        residuals = (y_pred - y_true) / y_true.std()  # Standardize residuals
-        penalty_term = (residuals @ self.gene_cov) * residuals
-        self.biological_penalty = penalty_term.mean().clamp(max=1e3)  # Aggressive clamping
+        # Stabilized biological penalty
+        # Add feature-wise scaling before covariance multiplication
+        residuals = (y_pred - y_true) / (y_true.std(dim=0) + 1e-6)
+        residuals = torch.clamp(residuals, min=-3, max=3)  # Prevent outlier domination
+        
+        # Numerical conditioning
+        y_true = y_true + 1e-6 * torch.randn_like(y_true)  # Keep small noise for denoising
+        self.gene_cov = self.gene_cov.to(torch.float64).clamp(min=-1e2, max=1e2)  # Gentle clamping
+        
+        penalty_term = (residuals.to(torch.float64) @ self.gene_cov) * residuals.to(torch.float64)
+        penalty_term = torch.nan_to_num(penalty_term, nan=0.0, posinf=1e3, neginf=-1e3)
 
-        # Stable implementation
-        gene_emb = F.normalize(self.decoder.final.weight, p=2, dim=1)  # L2-normalize
-        I = torch.eye(460, device=self.device)
-        covariance = torch.mm(gene_emb, gene_emb.T) - I
+        self.biological_penalty = penalty_term.mean().clamp(max=1e3, min=-1e3)  # Bidirectional clamping
         
-        # Eigenvalue decomposition for stability
-        L, Q = torch.linalg.eigh(0.5 * (covariance + covariance.T))
-        self.ortho_loss = 0.01*torch.norm(torch.clamp(L.abs() - 0.1, min=0))  # Soft thresholding
+        # Adaptive loss balancing
+        current_epoch_factor = min(1.0, self.current_epoch/10)  # Gradual bio focus
+        bio_weight = 0.5 * current_epoch_factor
+        mse_weight = 1 - bio_weight
         
-        # Dynamic weighting
-        # Convert alpha to tensor and clamp
-        alpha_val = 1 - (self.current_epoch / self.num_epochs)
-        alpha = torch.clamp(
-            torch.tensor(alpha_val, device=self.device), 
-            0.2, 
-            0.5
-        )
-        bio_weight = 0.005 * torch.tanh(self.biological_penalty / 1e4)  # Bounded [-0.005, 0.005]
-        return (0.4*alpha*self.mse_loss + 
-                0.6*(1-alpha)*spearman_loss +
-                bio_weight*torch.sigmoid(self.biological_penalty/1e6)*self.biological_penalty +
-                0.001*self.ortho_loss)
+        gene_emb = F.normalize(self.decoder.final.weight, p=2, dim=1)
+        cov = torch.mm(gene_emb, gene_emb.T)
+        # Fixed implementation
+        identity = torch.eye(cov.size(0), device=cov.device)
+        self.ortho_loss = 0.1 * torch.norm(cov - identity, p='fro')
+
+        return (mse_weight * self.mse_loss +
+                bio_weight * self.biological_penalty +
+                0.001 * self.ortho_loss)
 
     def fit(self, X, y, gene_covariance, batch_size=512, num_epochs=100, log_dir='./resources', flavor='all'):
         self.num_epochs = num_epochs
@@ -225,13 +248,13 @@ class GeneExpressionAutoencoder(nn.Module):
         self.gene_cov = torch.tensor(gene_covariance, dtype=torch.float32, device=self.device)
         self.gene_cov += 1e-1 * torch.eye(self.gene_cov.size(0), device=self.device)
         L, Q = torch.linalg.eigh(self.gene_cov)
-        L_clipped = torch.clamp(L, min=1e-3, max=1e3)
+        L_clipped = torch.clamp(L, min=0.5, max=5) 
         self.gene_cov = Q @ torch.diag(L_clipped) @ Q.T
         self.gene_cov = torch.nan_to_num(self.gene_cov)
-    
-        # NEW: Explicitly maintain fp32 precision for covariance matrix
-        self.gene_cov = self.gene_cov.to(torch.float32)  # Force float32
-    
+        
+        # Explicit FP32 precision for covariance matrix
+        self.gene_cov = self.gene_cov.to(torch.float32)
+        
         # Data normalization setup
         self.data_mean = torch.tensor(X.mean(axis=(0,1,2)), device=self.device)
         self.data_std = torch.tensor(X.std(axis=(0,1,2)), device=self.device)
@@ -249,9 +272,11 @@ class GeneExpressionAutoencoder(nn.Module):
             batch_size=batch_size
         )
     
-        # Optimizer configuration
-        optimizer = optim.AdamW(self.parameters(), lr=0.00098, weight_decay=1e-3)
-        scheduler = optim.lr_scheduler.LinearLR(optimizer, start_factor=0.01, total_iters=num_epochs)
+        optimizer = optim.AdamW(self.parameters(), lr=5e-4, weight_decay=1e-3)
+        scheduler = ChainedScheduler([
+                        LinearLR(optimizer, start_factor=0.01, total_iters=50),
+                        CosineAnnealingLR(optimizer, T_max=500, eta_min=1e-6)
+                    ])
         scaler = torch.amp.GradScaler('cuda', enabled=True)
     
         # Training loop
@@ -261,46 +286,65 @@ class GeneExpressionAutoencoder(nn.Module):
             self.train()
             epoch_loss = 0.0
             grad_norms = []
-            batch_counter = 0
-            # Batch processing
-            for X_batch, y_batch in train_loader:
-                X_batch = transforms.Normalize(self.data_mean, self.data_std)(X_batch.to(self.device))
-                y_batch = y_batch.to(self.device)
-                batch_counter += 1
-                with torch.amp.autocast(device_type='cuda', dtype=torch.float16):
+            
+            for batch_idx, (X_batch, y_batch) in enumerate(train_loader, 1):
+                # Data preparation
+                X_batch = transforms.Normalize(self.data_mean, self.data_std)(
+                    X_batch.to(self.device, non_blocking=True)
+                )
+                y_batch = y_batch.to(self.device, non_blocking=True)
+                
+                # Forward pass with mixed precision
+                with torch.autocast(device_type='cuda', dtype=torch.float16):
                     y_pred = self(X_batch)
                     loss = self.combined_loss(y_pred, y_batch)
-    
-                optimizer.zero_grad()
+
+                # Gradient management
+                optimizer.zero_grad(set_to_none=True)
                 scaler.scale(loss).backward()
                 
-                # Gradient management
-                scaler.unscale_(optimizer)
-
-                # Before clip_grad_norm_
-                grad_norm = torch.nn.utils.clip_grad_norm_(self.parameters(), 1.0)
-                if torch.isnan(grad_norm):
-                    print("NaN gradients detected, skipping update")
+                # Gradient clipping
+                scaler.unscale_(optimizer)  # Unscale before clipping
+                with torch.no_grad():
+                    grad_norm = torch.nn.utils.clip_grad_norm_(
+                        self.parameters(),
+                        max_norm=0.8,
+                        error_if_nonfinite=False
+                    )
+                                    
+                # Check for invalid gradients
+                if not torch.isfinite(grad_norm):
+                    print(f"Batch {batch_idx}: Invalid gradients - skipping update")
                     optimizer.zero_grad()
+                    scaler.update()
                     continue
-                grad_norms.append(grad_norm.item())
-                
+
+                # Optimizer step
                 scaler.step(optimizer)
                 scaler.update()
+                
+                # Scheduler step (per batch)
+                scheduler.step()
+                
+                # Metrics collection
                 epoch_loss += loss.item()
+                grad_norms.append(grad_norm.item())
 
-                print(f"\nBatch {batch_counter}/{total_batches}")
+                # Batch logging
+                current_lr = optimizer.param_groups[0]['lr']
+                print(f"\nBatch {batch_idx}/{total_batches}")
                 print(f"MSE: {self.mse_loss.item():.4f} | Spearman: {self.spearman_corr.item():.4f}")
                 print(f"BioPenalty: {self.biological_penalty.item():.1f} | Grad Norm: {grad_norm.item():.1f}")
-                print(f"Ortho Loss: {self.ortho_loss.item():.4f} | LR: {scheduler.get_last_lr()[0]:.2e}")
-
-                grads = [p.grad.abs().max() for p in self.parameters() if p.grad is not None]
-                max_grad = max(grads) if grads else 0.0
-                print(f"Max grad: {max_grad}")
+                print(f"Ortho Loss: {self.ortho_loss.item():.4f} | LR: {current_lr:.2e}")
                 
-            # Scheduler update AFTER optimizer steps
-            scheduler.step()
-    
+                # Gradient monitoring
+                with torch.no_grad():
+                    grads = [p.grad.abs().max().item() 
+                            for p in self.parameters() 
+                            if p.grad is not None]
+                    max_grad = max(grads) if grads else 0.0
+                    print(f"Max grad: {max_grad:.6f}")
+        
             # Validation
             self.eval()
             test_preds, test_targets = [], []
@@ -309,7 +353,7 @@ class GeneExpressionAutoencoder(nn.Module):
                     X_batch = transforms.Normalize(self.data_mean, self.data_std)(X_batch.to(self.device))
                     test_preds.append(self(X_batch).cpu())
                     test_targets.append(y_batch.cpu())
-    
+        
             # Metrics calculation
             test_preds = torch.cat(test_preds).numpy()
             test_targets = torch.cat(test_targets).numpy()
@@ -321,10 +365,10 @@ class GeneExpressionAutoencoder(nn.Module):
             print(f"\nEpoch {epoch+1}/{num_epochs}")
             print(f"Train Loss: {avg_loss:.4f} | Grad Norm: {avg_grad:.4f}")
             print(f"Hard Spearman: {hard_spearman:.4f} | LR: {scheduler.get_last_lr()[0]:.2e}")
-    
+        
             # Checkpointing
             self.save_weights(log_dir, epoch+1, flavor, hard_spearman)
-
+        
     def predict(self, X_batch):
         self.eval()
         with torch.no_grad():
