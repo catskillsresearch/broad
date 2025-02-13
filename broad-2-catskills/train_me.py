@@ -34,5 +34,6 @@ if __name__ == "__main__":
     for diagnosis in diagnoses[2:]:
         mask = diagnosis_mask[diagnosis]
         X, y, genecov = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis], gene_covariance[diagnosis]
-        train_me(config, X, y, genecov, diagnosis, num_epochs=10, batch_size=96)
+        train_me(config, X, y, genecov, diagnosis, num_epochs=10, batch_size=91)
+
 

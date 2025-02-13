@@ -142,7 +142,7 @@ class SpatialAttention(nn.Module):
         return self.gamma * out + x
 
 class CustomEncoder(nn.Module):
-    def __init__(self, output_dim=320):
+    def __init__(self, output_dim=256):
         super().__init__()
         layers = [
             nn.Conv2d(3, 32, 3, stride=1, padding=1, bias=False),
@@ -153,9 +153,9 @@ class CustomEncoder(nn.Module):
             self._make_layer(24, 32, 3, 2),
             self._make_layer(32, 64, 4, 2),
             self._make_layer(64, 96, 3, 1),
-            self._make_layer(96, 160, 3, 2),
-            self._make_layer(160, 320, 1, 1),
-            nn.Conv2d(320, output_dim, 1, stride=1, padding=0, bias=False),
+            self._make_layer(96, 128, 3, 2),
+            self._make_layer(128, 256, 1, 1),  # Adjusted output dimension
+            nn.Conv2d(256, output_dim, 1, stride=1, padding=0, bias=False),
             nn.BatchNorm2d(output_dim),
             nn.ReLU6(inplace=True),
             SpatialAttention(output_dim),
@@ -197,7 +197,7 @@ class ResidualBlock1D(nn.Module):
         if use_attention:
             self.attention = nn.MultiheadAttention(out_channels, 4)
             self.attn_norm = nn.LayerNorm(out_channels)
-
+            
     def forward(self, x):
         identity = x
         out = self.relu(self.bn1(self.conv1(x)))
@@ -218,41 +218,41 @@ class ResidualBlock1D(nn.Module):
         return out
 
 class ResNetDecoder(nn.Module):
-    def __init__(self, input_dim, output_dim, dropout_rate=0.3):
+    def __init__(self, input_dim=256, output_dim=460, dropout_rate=0.3):
         super().__init__()
-        # Expanded input projection
+        # Adjusted input projection
         self.input_proj = nn.Sequential(
-            nn.Linear(input_dim, 2048),
+            nn.Linear(input_dim, 1024),
             nn.GELU(),
-            nn.Linear(2048, 1024),
-            nn.LayerNorm(1024)
+            nn.Linear(1024, 512),
+            nn.LayerNorm(512)
         )
         
         # Enhanced convolutional blocks
-        self.conv1 = nn.Conv1d(1, 512, kernel_size=9, stride=2, padding=4)
-        self.bn1 = nn.BatchNorm1d(512)
+        self.conv1 = nn.Conv1d(1, 256, kernel_size=9, stride=2, padding=4)
+        self.bn1 = nn.BatchNorm1d(256)
         
         # Modified layer dimensions
-        self.layer1 = self._make_layer(512, 512, 4, use_attention=True)
-        self.layer2 = self._make_layer(512, 1024, 4, stride=2)
-        self.layer3 = self._make_layer(1024, 2048, 4, stride=2)
-        self.layer4 = self._make_layer(2048, 4096, 4, stride=2)
+        self.layer1 = self._make_layer(256, 256, 4, use_attention=True)
+        self.layer2 = self._make_layer(256, 512, 4, stride=2)
+        self.layer3 = self._make_layer(512, 1024, 4, stride=2)
+        self.layer4 = self._make_layer(1024, 2048, 4, stride=2)
         
         self.avgpool = nn.AdaptiveAvgPool1d(1)
         self.rank_projection = nn.Sequential(
-            nn.Linear(4096, 2048),
-            nn.LayerNorm(2048),
+            nn.Linear(2048, 1024),
+            nn.LayerNorm(1024),
             nn.GELU(),
             nn.Dropout(dropout_rate)
         )
         
         # Modified skip connection components
-        self.identity_proj = nn.Linear(input_dim, 512)
-        self.final = nn.Linear(2048 + 512, 1024)
-        self.projection = nn.Linear(1024, output_dim)
+        self.identity_proj = nn.Linear(input_dim, 256)
+        self.final = nn.Linear(1024 + 256, 512)
+        self.projection = nn.Linear(512, output_dim)
         
         # Adaptive skip connection parameter
-        self.skip_scale = nn.Parameter(torch.ones(1))  # Changed from fixed 0.5
+        self.skip_scale = nn.Parameter(torch.ones(1))  
         self._initialize_weights()
 
     def _initialize_weights(self):
@@ -267,7 +267,7 @@ class ResNetDecoder(nn.Module):
         
         # Initialize identity projection and skip scale
         nn.init.xavier_uniform_(self.identity_proj.weight)
-        nn.init.constant_(self.skip_scale, 0.65)  # Initialize closer to original value
+        nn.init.constant_(self.skip_scale, 0.65)  
 
     def _make_layer(self, in_channels, out_channels, num_blocks, stride=1, use_attention=False):
         layers = [ResidualBlock1D(in_channels, out_channels, stride, use_attention)]
@@ -293,9 +293,9 @@ class ResNetDecoder(nn.Module):
         
         # Modified output with adaptive scaling
         return torch.sigmoid(self.skip_scale) * self.projection(x)
-        
+
 class GeneExpressionAutoencoder(nn.Module):
-    def __init__(self,  gene_covariance, decoder_input_dim=320, decoder_output_dim=460):
+    def __init__(self, gene_covariance, decoder_input_dim=256, decoder_output_dim=460):
         super().__init__()
         self.encoder = CustomEncoder(decoder_input_dim)
         self.decoder = ResNetDecoder(decoder_input_dim, decoder_output_dim)
@@ -308,20 +308,20 @@ class GeneExpressionAutoencoder(nn.Module):
         # Verify decoder structure
         if not hasattr(self.decoder, 'input_proj') or len(self.decoder.input_proj) < 1:
             raise ValueError("Decoder missing required input_proj component")
-
+        
         self.register_buffer('gene_cov_orig', torch.tensor(gene_covariance, dtype=torch.float32))
-        self.min_eigen = nn.Parameter(torch.tensor(0.3))  # Learnable bounds
+        self.min_eigen = nn.Parameter(torch.tensor(0.3))  
         self.max_eigen = nn.Parameter(torch.tensor(3.0))
 
     def update_covariance(self):
         with torch.no_grad():
             # Ensure all operations stay on original tensor's device
-            device = self.gene_cov_orig.device  # Get device from registered buffer
+            device = self.gene_cov_orig.device  
             
-            cov_f64 = self.gene_cov_orig.to(torch.float64)  # Maintain device
+            cov_f64 = self.gene_cov_orig.to(torch.float64)  
             cov_f64 = 0.5 * (cov_f64 + cov_f64.T) + 1e-3 * torch.eye(
                 cov_f64.size(0), 
-                device=device,  # Critical fix: specify device
+                device=device,  
                 dtype=torch.float64
             )
             
@@ -329,7 +329,7 @@ class GeneExpressionAutoencoder(nn.Module):
             L_clamped = torch.clamp(L, min=0.4, max=2.8)
             reconstructed = Q @ torch.diag(L_clamped) @ Q.T
             
-            self.gene_cov = reconstructed.to(torch.float32)  # Keep on same device
+            self.gene_cov = reconstructed.to(torch.float32)  
             
     def forward(self, x):
         return self.decoder(self.encoder(x))
