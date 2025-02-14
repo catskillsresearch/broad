@@ -637,12 +637,12 @@ def fit(model, X, y, batch_size=512, num_epochs=100, log_dir='./resources', flav
         y, 
         test_size=0.2 # , random_state=42   # Reproducibility
     )
-
+    print('batch_size', batch_size)
     # Prepare datasets and data loaders
     train_loader = DataLoader(
         TensorDataset(torch.from_numpy(X_train).permute(0,3,1,2).float(),  # Channel-first
                      torch.from_numpy(y_train).float()),
-        batch_size=256,
+        batch_size=batch_size,
         shuffle=True,
         num_workers=8,
         pin_memory=True,
@@ -652,7 +652,7 @@ def fit(model, X, y, batch_size=512, num_epochs=100, log_dir='./resources', flav
     test_loader = DataLoader(
         TensorDataset(torch.from_numpy(X_test).permute(0,3,1,2).float(),  # Channel-first
                      torch.from_numpy(y_test).float()),
-        batch_size=256,
+        batch_size=batch_size,
         num_workers=8
     )
 
@@ -681,7 +681,6 @@ def fit(model, X, y, batch_size=512, num_epochs=100, log_dir='./resources', flav
 def train_me(config, X, y, genecov, diagnosis='UC_NI', batch_size=2000, lr=9.8e-4, num_epochs=10):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print('diagnosis', diagnosis)
-    print('batch_size', batch_size)
     print('num_epochs', num_epochs)
     print('lr', lr)
     try:
@@ -694,7 +693,7 @@ def train_me(config, X, y, genecov, diagnosis='UC_NI', batch_size=2000, lr=9.8e-
 
     model_fn = f'resources/{diagnosis}_0.294351.pt'
     gan = GeneExpressionAutoencoder(genecov)
-    print(gan)
+    # print(gan)
     try:
         gan.load_weights(model_fn).to(device).eval()
     except:
@@ -710,4 +709,4 @@ if __name__ == "__main__":
     for diagnosis in diagnoses[2:]:
         mask = diagnosis_mask[diagnosis]
         X, y, genecov = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis], gene_covariance[diagnosis]
-        train_me(config, X, y, genecov, diagnosis, num_epochs=10, batch_size=1)
+        train_me(config, X, y, genecov, diagnosis, num_epochs=1, batch_size=1170)
