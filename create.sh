@@ -34,3 +34,4 @@ pip install pickleshare
 pip install tensorboard
 pip install jupyterlab-tensorboard-pro
 pip install transformers
+pip install lightning
