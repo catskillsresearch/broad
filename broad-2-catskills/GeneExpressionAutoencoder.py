@@ -1,6 +1,6 @@
 import numpy as np
 from scipy.stats import rankdata
-import torch
+import torch, os
 from torch import nn
 from torch.linalg import eigh
 import torch.nn.functional as F
@@ -390,8 +390,10 @@ class ResNetDecoder(nn.Module):
 
 class GeneExpressionAutoencoder(pl.LightningModule):
 
-    def __init__(self, gene_covariance, decoder_input_dim=256, decoder_output_dim=460):
+    def __init__(self, gene_covariance, flavor, decoder_input_dim=256, decoder_output_dim=460):
         super().__init__()
+        self.save_hyperparameters()  
+        self.flavor = flavor
         self.encoder = CustomEncoder(decoder_input_dim)
         self.decoder = ResNetDecoder(decoder_input_dim, decoder_output_dim)
         self.mse_loss_fn = nn.MSELoss()
@@ -559,50 +561,6 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         X_batch = (X_batch - self.data_mean.view(1, 1, 1, 3)) / (self.data_std.view(1, 1, 1, 3) + 1e-8)
         return self(X_batch).cpu().numpy()
 
-    def save_weights(self, log_dir, epoch, flavor, metric):
-        """Custom weight saving with metadata embedding"""
-        os.makedirs(log_dir, exist_ok=True)
-        filename = f"{flavor}_{metric:.6f}.pt"
-        torch.save({
-            'epoch': epoch,
-            'model_state_dict': self.state_dict(),
-            'gene_cov': self.gene_cov.cpu(),
-            'data_mean': self.data_mean,
-            'data_std': self.data_std,
-            'hard_spearman': metric
-        }, os.path.join(log_dir, filename))
-    
-    def load_weights(self, path):
-        """Advanced weight loading with architecture validation"""
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        checkpoint = torch.load(path, map_location=self.device)
-        
-        # Check architecture compatibility
-        current_state = self.state_dict()
-        loaded_state = checkpoint['model_state_dict']
-        
-        # Handle partial loading
-        for name, param in loaded_state.items():
-            if name not in current_state:
-                print(f"Warning: {name} not found in model architecture")
-                continue
-            if current_state[name].shape != param.shape:
-                print(f"Shape mismatch for {name}: {param.shape} vs {current_state[name].shape}")
-                continue
-            current_state[name].copy_(param)
-        
-        # Load supplementary parameters
-        self.gene_cov = checkpoint['gene_cov'].to(self.device)
-        self.data_mean = checkpoint['data_mean'].to(self.device)
-        self.data_std = checkpoint['data_std'].to(self.device)
-        print('loaded', path)
-
-        for name, param in self.named_parameters():
-            if not param.requires_grad:
-                print(f"Parameter {name} is frozen!")
-
-        return self
-
 import torch
 import warnings
 warnings.filterwarnings("ignore", message="You are using `torch.load` with `weights_only=False`")
@@ -614,22 +572,26 @@ from pytorch_lightning.callbacks import ModelCheckpoint
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, TensorDataset
 
-def fit(model, X, y, batch_size=512, num_epochs=100, log_dir='./resources', flavor='all'):
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+def find_best_checkpoint(checkpoint_dir):
+    """Finds checkpoint with highest validation metric"""
+    checkpoints = glob(os.path.join(checkpoint_dir, "*.ckpt"))
+    if not checkpoints:
+        return None
+    
+    # Extract metric from filenames and find max
+    def extract_metric(filename):
+        parts = filename.split("-")
+        for part in parts:
+            if part.startswith("val_hard_spearman="):
+                return float(part.split("=")[1][:-5])  # Correctly extract metric value
+        return float("-inf")  # Default to negative infinity if metric not found
 
-    print("X shape", X.shape)
-    print("y shape", y.shape)
-    
-    # Calculate stats BEFORE training starts
-    model.data_mean = torch.tensor(X.mean(axis=(0,1,2)), device=device)
-    model.data_std = torch.tensor(X.std(axis=(0,1,2)), device=device)
-    print("model.data_mean shape", model.data_mean.shape)
-    print("model.data_std shape", model.data_std.shape)
-    
+    best_ckpt = max(checkpoints, key=extract_metric)
+    return best_ckpt
+
+def fit(X, y, genecov, flavor, batch_size=512, num_epochs=100, log_dir='./logs'):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.set_float32_matmul_precision('medium')
-    model.to(device)
-    model.train()
 
     # Assuming X and y are your data and labels
     X_train, X_test, y_train, y_test = train_test_split(
@@ -657,56 +619,66 @@ def fit(model, X, y, batch_size=512, num_epochs=100, log_dir='./resources', flav
     )
 
     # Define logger and checkpoint callback
-    logger = TensorBoardLogger('logs', name='gene_expression')
-    checkpoint_callback = ModelCheckpoint(
-        monitor='val_hard_spearman',
-        mode='max',
-        save_top_k=3,
-        verbose=True
+    logger = TensorBoardLogger(
+        save_dir='logs',
+        name='gene_expression',
+        version=flavor  # Unique directory per flavor
     )
-
+    
+    checkpoint_callback = ModelCheckpoint(
+        dirpath=os.path.join(logger.log_dir, "checkpoints"),
+        filename=f"{flavor}"+"-{epoch}-{val_hard_spearman:.6f}",
+        monitor="val_hard_spearman",
+        mode="max",
+        save_top_k=3
+    )
+    
     # Define trainer
     trainer = Trainer(
-        max_epochs=100,
+        max_epochs=num_epochs,
+        log_every_n_steps=1,
         logger=logger,
         callbacks=[checkpoint_callback],
         accelerator='cuda',
         devices=1,
         precision='16-mixed'
     )
+    checkpoint_dir = os.path.join("logs", "gene_expression", diagnosis, "checkpoints")
+    ckpt_path = find_best_checkpoint(checkpoint_dir)  # Implement this
+    if ckpt_path:
+        print("FOUND BEST CHECKPOINT", ckpt_path)
 
-    # Train model
-    trainer.fit(model, train_loader, test_loader)
-
-def train_me(config, X, y, genecov, diagnosis='UC_NI', batch_size=2000, lr=9.8e-4, num_epochs=10):
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print('diagnosis', diagnosis)
-    print('num_epochs', num_epochs)
-    print('lr', lr)
-    try:
-        model = list(sorted(glob(f'resources/decoder_*{diagnosis}_*.pt')))[-1]
-        loss = model.split('_')[-1].replace('.pt','')
-        epoch = f'{diagnosis}_{loss}'
-        print('rho', loss)
-    except:
-        epoch = diagnosis
-
-    model_fn = f'resources/{diagnosis}_0.294351.pt'
-    gan = GeneExpressionAutoencoder(genecov)
-    # print(gan)
-    try:
-        gan.load_weights(model_fn).to(device).eval()
-    except:
-        pass
+    if ckpt_path:
+        model = GeneExpressionAutoencoder.load_from_checkpoint(
+            ckpt_path,
+            gene_covariance=genecov,
+            flavor=diagnosis
+        )
+    else:
+        model = GeneExpressionAutoencoder(genecov, diagnosis)
         
-    fit(gan, X, y, batch_size=batch_size, num_epochs=num_epochs, flavor=diagnosis)
+    model.to(device).eval()      
+
+    # Calculate stats BEFORE training starts
+    model.data_mean = torch.tensor(X.mean(axis=(0,1,2)), device=device)
+    model.data_std = torch.tensor(X.std(axis=(0,1,2)), device=device)
+    print("model.data_mean shape", model.data_mean.shape)
+    print("model.data_std shape", model.data_std.shape)
+
+    model.train()
+        
+    trainer.fit(model, train_loader, test_loader)
 
 if __name__ == "__main__":
     from omegaconf import OmegaConf
     from hydra import hydra
     config = OmegaConf.load('resources/config.yaml')
     diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
-    for diagnosis in diagnoses[2:]:
+    batch_size = 1170
+    for diagnosis in diagnoses[0:1]:
         mask = diagnosis_mask[diagnosis]
         X, y, genecov = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis], gene_covariance[diagnosis]
-        train_me(config, X, y, genecov, diagnosis, num_epochs=1, batch_size=1170)
+        fit(X[0:2*batch_size], y[0:2*batch_size], genecov, diagnosis,
+            batch_size=batch_size,
+            num_epochs=1)
+    
