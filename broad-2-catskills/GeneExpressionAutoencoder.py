@@ -568,7 +568,7 @@ from GeneExpressionAutoencoder import GeneExpressionAutoencoder
 from glob import glob
 from pytorch_lightning import Trainer
 from pytorch_lightning.loggers import TensorBoardLogger
-from pytorch_lightning.callbacks import ModelCheckpoint
+from pytorch_lightning.callbacks import ModelCheckpoint, EarlyStopping
 from sklearn.model_selection import train_test_split
 from torch.utils.data import DataLoader, TensorDataset
 
@@ -632,13 +632,23 @@ def fit(X, y, genecov, flavor, batch_size=512, num_epochs=100, log_dir='./logs')
         mode="max",
         save_top_k=3
     )
+
+    early_stopping = EarlyStopping(
+        monitor='val_hard_spearman',  # Matches your validation metric
+        mode='max',                   # Maximize Spearman correlation
+        patience=5,                  # Wait 5 epochs with no improvement
+        min_delta=0.001,             # Minimum meaningful improvement
+        verbose=True,
+        divergence_threshold=-0.5,  # Stop if correlation becomes negative
+        check_finite=True           # Stop on NaN/inf values
+    )
     
     # Define trainer
     trainer = Trainer(
         max_epochs=num_epochs,
         log_every_n_steps=1,
         logger=logger,
-        callbacks=[checkpoint_callback],
+        callbacks=[checkpoint_callback, early_stopping],
         accelerator='cuda',
         devices=1,
         precision='16-mixed'
