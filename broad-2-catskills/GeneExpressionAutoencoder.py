@@ -64,27 +64,51 @@ class GeneExpressionAutoencoder(pl.LightningModule):
 
     def spearman_correlation_loss(self, y_pred, y_true):
         reg_strength = self.reg_scheduler.get_strength()
-        self.log("batch_reg_strength", reg_strength,  # Batch-level logging
-                 on_step=True, on_epoch=False, prog_bar=False)
-        return -soft_spearman_validation(y_pred, y_true, reg_strength).mean()
-
+        self.spearman_rho = soft_spearman_validation(y_pred, y_true, reg_strength).mean()
+        # Log raw correlation value before negation
+        self.log("batch_spearman_rho", self.spearman_rho.detach().item(),  # [1] Detach and convert to float
+                 on_step=True, on_epoch=False, prog_bar=False)  # [2] Batch-level only
+        return -self.spearman_rho
+    
     def combined_loss(self, y_pred, y_true):
-        # Simplified loss components
+        # Calculate MSE component
         self.mse_loss = self.mse_loss_fn(y_pred, y_true)
-        
-        # Reactivated biological penalty
-        residuals = (y_pred - y_true) / y_true.std()
+        self.log("batch_mse", self.mse_loss.detach().item(),  # [3]
+                 on_step=True, on_epoch=False)
+    
+        # Biological penalty with gradient stabilization
+        residuals = (y_pred - y_true) / (y_true.std() + 1e-8)
         penalty = (residuals @ self.gene_cov) * residuals
-        self.bio_penalty = penalty.mean().clamp(-2.5, 2.5)
+        self.bio_penalty = penalty.mean().clamp(-1.0, 1.0).detach() + penalty.detach().mean()
+        self.log("batch_bio_penalty", self.bio_penalty.item(),  # [4] Already detached
+                 on_step=True, on_epoch=False)
+    
+        # Pairwise ranking loss
+        diff = y_pred.unsqueeze(1) - y_pred.unsqueeze(0)
+        target_diff = y_true.unsqueeze(1) - y_true.unsqueeze(0)
+        self.rank_loss = torch.mean(torch.clamp(-diff*target_diff, min=0))
         
-        # Focused rank alignment
+        self.log("batch_rank_loss", self.rank_loss.detach().item(),  # [6]
+                 on_step=True, on_epoch=False)
+    
+        # Spearman component 
         self.spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
+    
+        # Fixed weights (should be defined in __init__ instead)
+        w_mse = 0.4
+        w_spearman = 0.4
+        w_rank = 0.1
+        w_bio = 0.1  # Fixed value instead of dynamic calculation
         
-        return 0.7*self.mse_loss + 0.3*self.bio_penalty + 0.2*self.spearman_loss
+        return (
+            w_mse * self.mse_loss + 
+            w_bio * self.bio_penalty + 
+            w_spearman * self.spearman_loss + 
+            w_rank * self.rank_loss
+        )
 
     def normalize(self, x):
         return ((x - self.data_mean.view(1, 3, 1, 1)) / (self.data_std.view(1, 3, 1, 1) + 1e-8)).to(torch.float32)
-        
 
     def training_step(self, batch, batch_idx):
         x, y = batch
@@ -138,21 +162,13 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.val_targets = []
 
     def on_validation_epoch_end(self):
-        # Process in chunks
-        chunk_size = 5000
-        spearman_sum = 0
-
-        for i in range(0, len(self.val_preds), chunk_size):
-            pred_chunk = torch.cat(self.val_preds[i:i+chunk_size])
-            target_chunk = torch.cat(self.val_targets[i:i+chunk_size])
-            spearman_sum += hard_spearman_validation(
-                pred_chunk.cpu().numpy(),
-                target_chunk.cpu().numpy()
-            )
-            del pred_chunk, target_chunk
-
+        all_preds = torch.cat(self.val_preds)
+        all_targets = torch.cat(self.val_targets)
+        spearman = hard_spearman_validation(all_preds.cpu().numpy(), 
+                                            all_targets.cpu().numpy())
+        self.log("val_hard_spearman", spearman)
+        del all_preds, all_targets
         torch.cuda.empty_cache()
-        self.log("val_hard_spearman", spearman_sum / len(self.val_preds))
 
     def on_train_epoch_start(self):
         self.eval()  # Enter evaluation mode for covariance update
@@ -179,8 +195,8 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.val_targets = []
         self.reg_scheduler = RegularizationScheduler(
             total_epochs=self.num_epochs,
-            initial_strength=0.45, # Need to start reasonably close to the hard target
-            final_strength=0.1
+            initial_strength=0.1,  # Reduced initial strength
+            final_strength=0.01     # Tighter final regularization
         )
 
     def configure_optimizers(self):

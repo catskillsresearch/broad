@@ -16,23 +16,22 @@ def soft_spearman_validation(y_pred, y_true, regularization_strength=0.45):
     Returns:
         Batch-averaged Spearman correlation scalar
     """
-    with torch.cuda.amp.autocast(enabled=y_pred.is_cuda):
-        # Compute ranks with automatic mixed precision
-        ranks_pred = soft_rank(y_pred, regularization_strength)
-        ranks_true = soft_rank(y_true, regularization_strength)
-        
-        # Fused mean-centering and standardization
-        mean_pred, mean_true = ranks_pred.mean(dim=1), ranks_true.mean(dim=1)
-        centered_pred = ranks_pred - mean_pred.unsqueeze(-1)
-        centered_true = ranks_true - mean_true.unsqueeze(-1)
-        
-        # Numerically stable covariance and std computation
-        cov = (centered_pred * centered_true).mean(dim=1)
-        std_pred = centered_pred.square().mean(dim=1).sqrt()
-        std_true = centered_true.square().mean(dim=1).sqrt()
-        
-        # Clamp to prevent division by zero
-        spearman = cov / (std_pred * std_true + 1e-7)
+    # Compute ranks with automatic mixed precision
+    ranks_pred = soft_rank(y_pred, regularization_strength)
+    ranks_true = soft_rank(y_true, regularization_strength)
+    
+    # Fused mean-centering and standardization
+    mean_pred, mean_true = ranks_pred.mean(dim=1), ranks_true.mean(dim=1)
+    centered_pred = ranks_pred - mean_pred.unsqueeze(-1)
+    centered_true = ranks_true - mean_true.unsqueeze(-1)
+    
+    # Numerically stable covariance and std computation
+    cov = (centered_pred * centered_true).mean(dim=1)
+    std_pred = centered_pred.square().mean(dim=1).sqrt()
+    std_true = centered_true.square().mean(dim=1).sqrt()
+    
+    # Clamp to prevent division by zero
+    spearman = cov / (std_pred * std_true + 1e-7)
     
     return spearman.mean()
 
