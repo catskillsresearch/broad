@@ -1,2 +1,3 @@
-python GeneExpressionAutoencoder.py
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+python fit.py
 
