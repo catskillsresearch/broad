@@ -216,9 +216,39 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         )
 
     def configure_optimizers(self):
-        optimizer = AdamW(self.parameters(), lr=self.initial_lr, betas=(0.95, 0.99))
-        scheduler = CosineAnnealingLR(optimizer, T_max=self.num_epochs, eta_min=1e-5)
-        return [optimizer], [scheduler]
+        # Get essential parameters from model configuration
+        batch_size = self.hparams.get('batch_size', 615)  # Fallback to default
+        total_samples = self.hparams.get('n_training_samples', 50000)  # Add this to __init__
+    
+        # Calculate steps_per_epoch safely
+        steps_per_epoch = (total_samples + batch_size - 1) // batch_size
+        
+        optimizer = torch.optim.AdamW(
+            self.parameters(),
+            lr=self.initial_lr * 2,  # 0.0001 as intended
+            betas=(0.9, 0.999),
+            weight_decay=1e-5
+        )
+        
+        scheduler = torch.optim.lr_scheduler.OneCycleLR(
+            optimizer,
+            max_lr=0.0002,
+            epochs=self.trainer.max_epochs,
+            steps_per_epoch=steps_per_epoch,
+            pct_start=0.3,
+            div_factor=25,  # Helps with low initial LR
+            final_div_factor=1e4
+        )
+        
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {
+                "scheduler": scheduler,
+                "interval": "step",
+                "frequency": 1
+            }
+        }
+
 
     @torch.no_grad()
     def predict(self, X_batch):
