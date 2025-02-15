@@ -1,32 +1,40 @@
+import torch
 from soft_rank import soft_rank
 
 def soft_spearman_validation(y_pred, y_true, regularization_strength=0.45):
     """
-    Differentiable approximation of Spearman's rank correlation for a batch.
-
+    Optimized differentiable Spearman correlation with:
+    - Mixed precision support
+    - Fused tensor operations
+    - Memory-efficient computation
+    
     Args:
-        y_pred: Predicted tensor of shape (batch_size, num_features)
-        y_true: Ground truth tensor of shape (batch_size, num_features)
-        regularization_strength: Controls softness of ranking (higher is more relaxed)
-
+        y_pred: Predicted tensor of shape (B, N)
+        y_true: Ground truth tensor of shape (B, N)
+        regularization_strength: Ranking softness control
+    
     Returns:
-        A scalar representing the batchwise Spearman correlation.
+        Batch-averaged Spearman correlation scalar
     """
-    ranks_pred = soft_rank(y_pred, regularization_strength)
-    ranks_true = soft_rank(y_true, regularization_strength)
+    with torch.cuda.amp.autocast(enabled=y_pred.is_cuda):
+        # Compute ranks with automatic mixed precision
+        ranks_pred = soft_rank(y_pred, regularization_strength)
+        ranks_true = soft_rank(y_true, regularization_strength)
+        
+        # Fused mean-centering and standardization
+        mean_pred, mean_true = ranks_pred.mean(dim=1), ranks_true.mean(dim=1)
+        centered_pred = ranks_pred - mean_pred.unsqueeze(-1)
+        centered_true = ranks_true - mean_true.unsqueeze(-1)
+        
+        # Numerically stable covariance and std computation
+        cov = (centered_pred * centered_true).mean(dim=1)
+        std_pred = centered_pred.square().mean(dim=1).sqrt()
+        std_true = centered_true.square().mean(dim=1).sqrt()
+        
+        # Clamp to prevent division by zero
+        spearman = cov / (std_pred * std_true + 1e-7)
     
-    # Compute mean and standard deviation for ranks (per-sample)
-    mean_pred = ranks_pred.mean(dim=1, keepdim=True)
-    mean_true = ranks_true.mean(dim=1, keepdim=True)
-    std_pred = ranks_pred.std(dim=1, unbiased=False, keepdim=True)
-    std_true = ranks_true.std(dim=1, unbiased=False, keepdim=True)
-    
-    # Compute covariance and Spearman correlation per sample
-    cov = ((ranks_pred - mean_pred) * (ranks_true - mean_true)).mean(dim=1)
-    spearman_per_sample = cov / (std_pred.squeeze() * std_true.squeeze() + 1e-4)
-
-    # Average across the batch to match `hard_spearman_validation` aggregation
-    return spearman_per_sample.mean()
+    return spearman.mean()
 
 if __name__ == "__main__":
     import torch

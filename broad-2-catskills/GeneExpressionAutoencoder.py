@@ -76,7 +76,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         reg_strength = self.reg_scheduler.get_strength()
         self.log("batch_reg_strength", reg_strength,  # Batch-level logging
                  on_step=True, on_epoch=False, prog_bar=False)
-        return -differentiable_spearmanr(y_pred, y_true, reg_strength).mean()
+        return -soft_spearman_validation(y_pred, y_true, reg_strength).mean()
 
     def combined_loss(self, y_pred, y_true):
         # Simplified loss components

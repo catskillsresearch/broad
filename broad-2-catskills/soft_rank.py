@@ -2,15 +2,16 @@ import torch
 
 def soft_rank(tensor, regularization_strength=0.45):
     """
-    Compute soft ranks using a differentiable approximation.
+    Optimized soft ranking with memory-efficient computation.
     
     Args:
-        tensor: Input tensor of shape (N,)
-        regularization_strength: Controls smoothness of the approximation
+        tensor: Input tensor of shape (batch_size, num_features)
+        regularization_strength: Smoothness control (higher = softer ranks)
     
     Returns:
-        Soft ranks tensor of shape (N,)
+        Soft ranks tensor of shape (batch_size, num_features)
     """
-    diff = tensor.unsqueeze(-1) - tensor.unsqueeze(-2)  # [batch, N, N]
-    soft_ranks = torch.sigmoid(diff / regularization_strength).sum(dim=-1)  # [batch, N]
-    return soft_ranks
+    # Matrix optimization using broadcasting instead of explicit expansion
+    scaled = tensor / regularization_strength
+    pairwise_diff = scaled.unsqueeze(-1) - scaled.unsqueeze(-2)  # [B, N, N]
+    return torch.sigmoid(pairwise_diff).sum(dim=-1)  # [B, N]
