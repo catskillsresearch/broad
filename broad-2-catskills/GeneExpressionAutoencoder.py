@@ -69,44 +69,54 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.log("batch_spearman_rho", self.spearman_rho.detach().item(),  # [1] Detach and convert to float
                  on_step=True, on_epoch=False, prog_bar=False)  # [2] Batch-level only
         return -self.spearman_rho
-    
-    def combined_loss(self, y_pred, y_true):
-        # Calculate MSE component
-        self.mse_loss = self.mse_loss_fn(y_pred, y_true)
-        self.log("batch_mse", self.mse_loss.detach().item(),  # [3]
-                 on_step=True, on_epoch=False)
-    
+
+    def bio_penalty_calc(self, y_pred, y_true):
         # Biological penalty with gradient stabilization
         residuals = (y_pred - y_true) / (y_true.std() + 1e-8)
         penalty = (residuals @ self.gene_cov) * residuals
         self.bio_penalty = penalty.mean().clamp(-1.0, 1.0).detach() + penalty.detach().mean()
         self.log("batch_bio_penalty", self.bio_penalty.item(),  # [4] Already detached
                  on_step=True, on_epoch=False)
-    
+        
+    def pairwise_ranking_loss_calc(self, y_pred, y_true):
         # Pairwise ranking loss
         diff = y_pred.unsqueeze(1) - y_pred.unsqueeze(0)
         target_diff = y_true.unsqueeze(1) - y_true.unsqueeze(0)
-        self.rank_loss = torch.mean(torch.clamp(-diff*target_diff, min=0))
-        
+        self.rank_loss = torch.mean(torch.clamp(-diff*target_diff, min=0))      
         self.log("batch_rank_loss", self.rank_loss.detach().item(),  # [6]
+                 on_step=True, on_epoch=False) 
+        
+    def mse_loss_calc(self, y_pred, y_true):
+        # Calculate MSE component
+        self.mse_loss = self.mse_loss_fn(y_pred, y_true)
+        self.log("batch_mse", self.mse_loss.detach().item(),  # [3]
                  on_step=True, on_epoch=False)
-    
-        # Spearman component 
+   
+    def combined_loss(self, y_pred, y_true):
+        self.mse_loss_calc(y_pred, y_true)
+        self.bio_penalty_calc(y_pred, y_true)
+        self.pairwise_ranking_loss_calc(y_pred, y_true)
         self.spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
     
-        # Fixed weights (should be defined in __init__ instead)
-        w_mse = 0.4
+        # Smooth weight interpolation using sigmoid transition
+        transition = torch.sigmoid((self.mse_loss - 0.15) * 20)  # 20 controls transition sharpness
+        w_mse = 0.4 * (transition + (self.mse_loss/0.15) * (1 - transition))
+        
+        # Log the dynamic weight
+        self.log('w_mse', w_mse, on_step=True, on_epoch=True, prog_bar=True)
+        
+        # Other fixed weights
         w_spearman = 0.4
         w_rank = 0.1
-        w_bio = 0.1  # Fixed value instead of dynamic calculation
+        w_bio = 0.1
         
         return (
-            w_mse * self.mse_loss + 
-            w_bio * self.bio_penalty + 
-            w_spearman * self.spearman_loss + 
+            w_mse * self.mse_loss +
+            w_bio * self.bio_penalty +
+            w_spearman * self.spearman_loss +
             w_rank * self.rank_loss
         )
-
+        
     def normalize(self, x):
         return ((x - self.data_mean.view(1, 3, 1, 1)) / (self.data_std.view(1, 3, 1, 1) + 1e-8)).to(torch.float32)
 
