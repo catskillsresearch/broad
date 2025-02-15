@@ -98,24 +98,30 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.pairwise_ranking_loss_calc(y_pred, y_true)
         self.spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
     
-        # Smooth weight interpolation using sigmoid transition
-        transition = torch.sigmoid((self.mse_loss - 0.15) * 20)  # 20 controls transition sharpness
-        w_mse = 0.4 * (transition + (self.mse_loss/0.15) * (1 - transition))
-        
-        # Log the dynamic weight
-        self.log('w_mse', w_mse, on_step=True, on_epoch=True, prog_bar=True)
-        
-        # Other fixed weights
-        w_spearman = 0.4
-        w_rank = 0.1
-        w_bio = 0.1
-        
+        # Dynamic weight scheduling based on epoch progress
+        progress = self.current_epoch / self.num_epochs
+        w_mse = 0.2 * (1 - torch.sqrt(torch.tensor(progress)))  # Decaying MSE weight
+        w_spearman = 0.5 * (1 + progress)                       # Increasing Spearman focus
+        w_bio = 0.1                                            # Biological constraint weight
+        w_rank = 0.2                                           # Ranking preservation weight
+    
+        # Log all weights with appropriate precision
+        self.log('loss_weights/mse', w_mse, 
+                 on_step=True, on_epoch=True, prog_bar=True, logger=True)
+        self.log('loss_weights/spearman', w_spearman,
+                 on_step=True, on_epoch=True, prog_bar=True, logger=True)
+        self.log('loss_weights/bio', torch.tensor(w_bio),
+                 on_step=False, on_epoch=True, logger=True)
+        self.log('loss_weights/rank', torch.tensor(w_rank),
+                 on_step=False, on_epoch=True, logger=True)
+    
         return (
             w_mse * self.mse_loss +
             w_bio * self.bio_penalty +
             w_spearman * self.spearman_loss +
             w_rank * self.rank_loss
         )
+
         
     def normalize(self, x):
         return ((x - self.data_mean.view(1, 3, 1, 1)) / (self.data_std.view(1, 3, 1, 1) + 1e-8)).to(torch.float32)
