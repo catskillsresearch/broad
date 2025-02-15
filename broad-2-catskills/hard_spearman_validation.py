@@ -20,10 +20,12 @@ def hard_spearman_validation(y_pred_np, y_true_np):
     
     corrs_cell = numerator / denominator
     corrs_cell = np.nan_to_num(corrs_cell, 0)  # Safer NaN handling
-    
+
+    weighted = weight_on_cells * corrs_cell
+
     # Return as torch tensor to maintain device compatibility
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     return torch.tensor(
-        np.sum(weight_on_cells * corrs_cell),
+        np.sum(weighted),
         device=device  # Maintain original device context
     )

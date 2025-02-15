@@ -14,7 +14,7 @@ from CustomEncoder import CustomEncoder
 from ResNetDecoder import ResNetDecoder
 from torch import nn
 from fit import fit
-from differentiable_spearmanr import differentiable_spearmanr
+from soft_spearman_validation import soft_spearman_validation
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from RegularizationScheduler import RegularizationScheduler
