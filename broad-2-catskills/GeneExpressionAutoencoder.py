@@ -1,13 +1,3 @@
-"""
-import torch, os
-from torch.linalg import eigh
-
-from pytorch_lightning.utilities import rank_zero_only
-
-
-from glob import glob
-from torch.utils.data import DataLoader, TensorDataset"""
-
 import torch, warnings
 import pytorch_lightning as pl
 from CustomEncoder import CustomEncoder
@@ -189,7 +179,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.val_targets = []
         self.reg_scheduler = RegularizationScheduler(
             total_epochs=self.num_epochs,
-            initial_strength=0.9,  # Matches original linear decay
+            initial_strength=0.45, # Need to start reasonably close to the hard target
             final_strength=0.1
         )
 
