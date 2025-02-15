@@ -80,11 +80,14 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
             ckpt_path,
             gene_covariance=genecov,
             flavor=diagnosis,
-            initial_lr = initial_lr
+            initial_lr = initial_lr,
+            n_training_samples=len(X),  # Pass actual training data size
+            batch_size=batch_size
         )
     else:
-        model = Model(genecov, diagnosis, initial_lr)
-    #print(model)
+        model = Model(genecov, diagnosis, initial_lr, 
+                      n_training_samples=len(X),  # Pass actual training data size
+                      batch_size=batch_size)
 
     model.to(device).eval()      
 

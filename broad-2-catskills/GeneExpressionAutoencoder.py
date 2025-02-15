@@ -15,7 +15,9 @@ warnings.filterwarnings("ignore", message="You are using `torch.load` with `weig
 
 class GeneExpressionAutoencoder(pl.LightningModule):
 
-    def __init__(self, gene_covariance, flavor, initial_lr, decoder_input_dim=256, decoder_output_dim=460):
+    def __init__(self, gene_covariance, flavor, initial_lr, 
+                 decoder_input_dim=256, decoder_output_dim=460,
+                 n_training_samples=36000, batch_size=615):  # Add these
         super().__init__()
         self.save_hyperparameters()  
         self.initial_lr = initial_lr
