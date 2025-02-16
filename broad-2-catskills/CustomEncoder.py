@@ -4,31 +4,41 @@ from InvertedResidual import InvertedResidual
 from SpatialAttention import SpatialAttention
 
 class CustomEncoder(nn.Module):
-    def __init__(self, output_dim=256):
+    def __init__(self, latent_dim=256, channel_config=[128, 256]):
         super().__init__()
+        if len(channel_config) < 2:
+            raise ValueError("Channel config must contain at least 2 entries")
+            
+        # Build base layers using channel config
         layers = [
-            nn.Conv2d(3, 32, 3, stride=1, padding=1, bias=False),
-            nn.BatchNorm2d(32),
+            nn.Conv2d(3, channel_config[0], 3, stride=1, padding=1, bias=False),
+            nn.BatchNorm2d(channel_config[0]),
+            nn.ReLU6(inplace=True)
+        ]
+        
+        # Add configurable residual blocks
+        in_channels = channel_config[0]
+        for out_channels in channel_config[1:]:
+            layers += [
+                self._make_layer(in_channels, out_channels, num_blocks=2, stride=2),
+                SpatialAttention(out_channels)
+            ]
+            in_channels = out_channels
+            
+        # Final projection to latent dimension
+        layers += [
+            nn.Conv2d(channel_config[-1], latent_dim, 1, stride=1, padding=0, bias=False),
+            nn.BatchNorm2d(latent_dim),
             nn.ReLU6(inplace=True),
-            self._make_layer(32, 16, 1, 1),
-            self._make_layer(16, 24, 2, 2),
-            self._make_layer(24, 32, 3, 2),
-            self._make_layer(32, 64, 4, 2),
-            self._make_layer(64, 96, 3, 1),
-            self._make_layer(96, 128, 3, 2),
-            self._make_layer(128, 256, 1, 1),  # Adjusted output dimension
-            nn.Conv2d(256, output_dim, 1, stride=1, padding=0, bias=False),
-            nn.BatchNorm2d(output_dim),
-            nn.ReLU6(inplace=True),
-            SpatialAttention(output_dim),
             nn.AdaptiveAvgPool2d(1)
         ]
-        self.features = nn.Sequential(*layers)
         
+        self.features = nn.Sequential(*layers)
+
     def _make_layer(self, inp, oup, num_blocks, stride):
-        layers = [InvertedResidual(inp, oup, stride, 6)]
+        layers = [InvertedResidual(inp, oup, stride, expand_ratio=6)]  # Changed expansion to expand_ratio
         for _ in range(1, num_blocks):
-            layers.append(InvertedResidual(oup, oup, 1, 6))
+            layers.append(InvertedResidual(oup, oup, 1, expand_ratio=6))  # Changed here too
         return nn.Sequential(*layers)
     
     def forward(self, x):

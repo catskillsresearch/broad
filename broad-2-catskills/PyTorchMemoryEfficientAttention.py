@@ -3,15 +3,19 @@ from torch import nn
 import torch.nn.functional as F
 
 class PyTorchMemoryEfficientAttention(nn.Module):
-    def __init__(self, dim, heads=4, dim_head=64):
+    def __init__(self, dim, heads=2, dim_head=32):
         super().__init__()
         inner_dim = dim_head * heads
         self.heads = heads
         self.scale = dim_head ** -0.5
 
-        # Projection matrices with reduced parameters
+        # Reduced parameter projections
         self.to_qkv = nn.Linear(dim, inner_dim * 3, bias=False)
-        self.to_out = nn.Linear(inner_dim, dim, bias=False)
+        self.to_out = nn.Sequential(
+            nn.Linear(inner_dim, dim//2),
+            nn.GELU(),
+            nn.Linear(dim//2, dim)
+        )
 
     def forward(self, x):
         qkv = self.to_qkv(x).chunk(3, dim=-1)
@@ -21,6 +25,7 @@ class PyTorchMemoryEfficientAttention(nn.Module):
         k = k.transpose(1, 2)
         v = v.transpose(1, 2)
 
+        # Use optimized attention implementation
         attn_output = F.scaled_dot_product_attention(
             q, k, v,
             attn_mask=None,
