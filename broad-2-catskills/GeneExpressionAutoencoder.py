@@ -33,17 +33,19 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         # Symmetrical encoder/decoder config
         self.encoder = CustomEncoder(
             latent_dim=decoder_input_dim,
-            channel_config=channel_config[:2]  # First two entries
+            channel_config=channel_config  # First two entries
         )
-        
         self.decoder = ResNetDecoder(
             input_dim=decoder_input_dim,
             output_dim=decoder_output_dim,
             channel_config=channel_config,
             use_checkpoint=use_checkpoint 
         )
-
         self.decoder.apply(self._init_decoder_weights)  # Applies to all submodules
+        # Unfreeze decoder projections
+        for param in self.decoder.input_proj.parameters():
+            param.requires_grad = True
+        
         self.mse_loss_fn = nn.MSELoss()
         self.min_eigen = nn.Parameter(torch.tensor(0.3), requires_grad=True)
         self.max_eigen = nn.Parameter(torch.tensor(3.0), requires_grad=True)
@@ -131,8 +133,9 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     
         # Dynamic weight scheduling based on epoch progress
         progress = self.current_epoch / self.num_epochs
-        w_mse = 0.2 * (1 - torch.sqrt(torch.tensor(progress)))  # Decaying MSE weight
-        w_spearman = 0.5 * (1 + progress)                       # Increasing Spearman focus
+        w_mse = 0.1 * (1 - progress**2)       # Gentler decay
+        w_mse = max(w_mse, 0.02)
+        w_spearman = 0.7 * (1 + 2*progress)  # Faster ramp-up
         w_bio = 0.1                                            # Biological constraint weight
         w_rank = 0.2                                           # Ranking preservation weight
     
@@ -181,7 +184,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         params = (p for p in self.parameters() if p.requires_grad)
         total_norm = clip_grad_norm_(
             parameters=params,  # Critical filter [2][4]
-            max_norm=1.5,
+            max_norm=1.0,
             norm_type=2.0,
             error_if_nonfinite=True
         )
@@ -210,21 +213,49 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     def validation_step(self, batch, batch_idx):
         x, y = batch
         x = self.normalize(x)
-        y_pred = self(x)
+        y_pred = self(x)  # Forward pass
+        
+        # Store predictions/targets for epoch-end metrics
+        self.val_preds.append(y_pred.detach().cpu())
+        self.val_targets.append(y.detach().cpu())
+        
+        # Calculate losses
         loss = self.combined_loss(y_pred, y)
-        
-        # Store predictions and targets
-        self.val_preds.append(y_pred.detach().cpu())  # Add this line
-        self.val_targets.append(y.detach().cpu())     # Add this line
-        
-        # Ensure proper tensor dimensions
         self.val_median_mse.update(self.mse_loss.detach().reshape(1))
         
-        self.log("val_loss", loss,
-                on_step=False, on_epoch=True,
-                logger=True, sync_dist=True,
-                prog_bar=True)
+        # Get current regularization strength
+        current_strength = self.reg_scheduler.get_strength()
         
+        # Calculate both Spearman versions
+        soft_spearman_actual = soft_spearman_validation(
+            y_pred, y, regularization_strength=current_strength
+        )
+        soft_spearman_fixed = soft_spearman_validation(
+            y_pred, y, regularization_strength=0.05
+        )
+        
+        # Log metrics with proper aggregation
+        self.log("val_loss", loss,
+                 on_step=False, on_epoch=True,
+                 logger=True, sync_dist=True,
+                 prog_bar=True)
+        
+        self.log("val_soft_spearman/actual", soft_spearman_actual.mean(),
+                 on_step=False, on_epoch=True,
+                 logger=True, sync_dist=True,
+                 prog_bar=False)
+                 
+        self.log("val_soft_spearman/fixed", soft_spearman_fixed.mean(),
+                 on_step=False, on_epoch=True,
+                 logger=True, sync_dist=True,
+                 prog_bar=False)
+        
+        # Optional: Log regularization strength for reference
+        self.log("val_reg_strength", torch.tensor(current_strength),
+                 on_step=False, on_epoch=True,
+                 logger=True, sync_dist=True,
+                 prog_bar=False)
+    
         return y_pred, y
 
     def on_validation_epoch_start(self):
