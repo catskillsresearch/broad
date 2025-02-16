@@ -436,7 +436,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         
         scheduler = torch.optim.lr_scheduler.OneCycleLR(
             optimizer,
-            max_lr=0.001,  # Higher peak
+            max_lr=3e-3, base_lr=1e-4,
             epochs=self.trainer.max_epochs,
             steps_per_epoch=steps_per_epoch,
             pct_start=0.4,  # Longer warmup
