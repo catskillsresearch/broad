@@ -1,7 +1,7 @@
 import torch.nn as nn
 
 class InvertedResidual(nn.Module):
-    def __init__(self, inp, oup, stride, expand_ratio):  # Correct parameter name
+    def __init__(self, inp, oup, stride, expand_ratio):
         super().__init__()
         self.stride = stride
         assert stride in [1, 2]
@@ -11,14 +11,18 @@ class InvertedResidual(nn.Module):
 
         layers = []
         if expand_ratio != 1:
+            # Pointwise expansion
             layers.append(nn.Conv2d(inp, hidden_dim, 1, 1, 0, bias=False))
             layers.append(nn.BatchNorm2d(hidden_dim))
-            layers.append(nn.ReLU6(inplace=True))
+            layers.append(nn.LeakyReLU(negative_slope=0.2, inplace=True))  # Changed from ReLU6
             
+        # Depthwise convolution
         layers.extend([
-            nn.Conv2d(hidden_dim, hidden_dim, 3, stride, 1, groups=hidden_dim, bias=False),
+            nn.Conv2d(hidden_dim, hidden_dim, 3, stride, 1, 
+                     groups=hidden_dim, bias=False),
             nn.BatchNorm2d(hidden_dim),
-            nn.ReLU6(inplace=True),
+            nn.LeakyReLU(negative_slope=0.2, inplace=True),  # Changed from ReLU6
+            # Pointwise linear projection
             nn.Conv2d(hidden_dim, oup, 1, 1, 0, bias=False),
             nn.BatchNorm2d(oup),
         ])

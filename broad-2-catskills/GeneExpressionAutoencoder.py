@@ -6,7 +6,6 @@ from torch import nn
 from fit import fit
 from soft_spearman_validation import soft_spearman_validation
 from torch.optim import AdamW
-from torch.optim.lr_scheduler import CosineAnnealingLR
 from RegularizationScheduler import RegularizationScheduler
 from hard_spearman_validation import hard_spearman_validation
 from torch.nn.utils import clip_grad_norm_
@@ -36,12 +35,16 @@ class GeneExpressionAutoencoder(pl.LightningModule):
             channel_config=channel_config  # First two entries
         )
         self.decoder = ResNetDecoder(
-            input_dim=decoder_input_dim,
-            output_dim=decoder_output_dim,
-            channel_config=channel_config,
-            use_checkpoint=use_checkpoint 
+            input_dim=384, 
+            output_dim=460,
+            channel_config=[256, 384, 512, 640],  # Ensure four channel dimensions
+            blocks_per_layer=[2, 2, 2],      # Reduced number of blocks
+            rank_proj_dim=256,               # Adjusted projection dimension
+            final_hidden_dim=128,            # Reduced final hidden dimension
+            dropout_rate=0.2                 # Adjusted dropout rate
         )
-        self.decoder.apply(self._init_decoder_weights)  # Applies to all submodules
+        self.encoder.apply(self._init_encoder_weights)
+        self.decoder.apply(self._init_decoder_weights)
         # Unfreeze decoder projections
         for param in self.decoder.input_proj.parameters():
             param.requires_grad = True
@@ -66,26 +69,59 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.reg_scheduler = None  # Will be initialized in on_fit_start
 
     def _init_decoder_weights(self, module):
-        if isinstance(module, nn.Conv1d):
-            nn.init.kaiming_normal_(module.weight, mode='fan_out', nonlinearity='relu')
-        elif isinstance(module, nn.Linear):
-            nn.init.orthogonal_(module.weight)
+        # Kaiming init for all linear/conv layers
+        if isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Linear)):
+            if module.weight.requires_grad:
+                nn.init.kaiming_normal_(
+                    module.weight, 
+                    mode='fan_out',  # For decoder
+                    nonlinearity='leaky_relu',
+                    a=0.2
+                )
+        elif isinstance(module, nn.BatchNorm2d):
+            nn.init.constant_(module.weight, 1)
+            nn.init.constant_(module.bias, 0)
+    
+    # Add encoder initialization
+    def _init_encoder_weights(self, module):
+        if isinstance(module, (nn.Conv2d, nn.Linear)):
+            nn.init.kaiming_normal_(
+                module.weight,
+                mode='fan_in',  # For encoder
+                nonlinearity='leaky_relu',
+                a=0.2
+            )
+        elif isinstance(module, nn.BatchNorm2d):
+            nn.init.constant_(module.weight, 1)
+            nn.init.constant_(module.bias, 0)
+
           
     def forward(self, x):
         return self.decoder(self.encoder(x))
 
     def spearman_correlation_loss(self, y_pred, y_true):
-        reg_strength = self.reg_scheduler.get_strength()
-        self.spearman_rho = soft_spearman_validation(y_pred, y_true, reg_strength).mean()
-        # Log raw correlation value before negation
-        self.log("metrics/spearman_rho/train_batch",
-                 self.spearman_rho.detach().item(),
-                 on_step=True,
-                 on_epoch=False,
-                 prog_bar=True,  # Keep key metric visible
-                 logger=True,
-                 reduce_fx=torch.mean)  # Explicit reduction
-        return -self.spearman_rho
+        # Keep soft spearman for gradients but make it "harder"
+        reg_strength = min(self.reg_scheduler.get_strength(), 0.03)  # Tighter cap
+        self.spearman_rho = soft_spearman_validation(
+            y_pred, 
+            y_true, 
+            regularization_strength=reg_strength)
+        
+        # NEW: Calculate hard spearman as metric only
+        with torch.no_grad():
+            hard_spearman = hard_spearman_validation(
+                y_pred.detach().cpu().numpy(),
+                y_true.detach().cpu().numpy()
+            )
+            self.log("metrics/hard_spearman/train_batch",
+                     hard_spearman,
+                     on_step=True,
+                     on_epoch=False,
+                     prog_bar=False,  # Avoid clutter
+                     logger=True)
+    
+        return -self.spearman_rho  # Differentiable loss component
+
 
     def bio_penalty_calc(self, y_pred, y_true):
         # Compute covariance matrix dynamically with gradients
@@ -133,11 +169,10 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     
         # Dynamic weight scheduling based on epoch progress
         progress = self.current_epoch / self.num_epochs
-        w_mse = 0.1 * (1 - progress**2)       # Gentler decay
-        w_mse = max(w_mse, 0.02)
-        w_spearman = 0.7 * (1 + 2*progress)  # Faster ramp-up
-        w_bio = 0.1                                            # Biological constraint weight
-        w_rank = 0.2                                           # Ranking preservation weight
+        w_mse = 0.05 * (1 - progress)          # Faster decay
+        w_spearman = 1.8 * (0.3 + 0.7*progress) # Earlier focus
+        w_bio = 0.05 * (1 - 0.5*progress)      # Reduced constraint
+        w_rank = 0.1                           # Lower priority
     
         # Log all weights with appropriate precision
         self.log('loss_weights/mse', w_mse, 
@@ -184,7 +219,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         params = (p for p in self.parameters() if p.requires_grad)
         total_norm = clip_grad_norm_(
             parameters=params,  # Critical filter [2][4]
-            max_norm=1.0,
+            max_norm=5.0,
             norm_type=2.0,
             error_if_nonfinite=True
         )
@@ -219,38 +254,42 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.val_preds.append(y_pred.detach().cpu())
         self.val_targets.append(y.detach().cpu())
         
-        # Calculate losses
+        # Calculate losses (preserve existing logic)
         loss = self.combined_loss(y_pred, y)
         self.val_median_mse.update(self.mse_loss.detach().reshape(1))
         
         # Get current regularization strength
         current_strength = self.reg_scheduler.get_strength()
         
-        # Calculate both Spearman versions
-        soft_spearman_actual = soft_spearman_validation(
-            y_pred, y, regularization_strength=current_strength
-        )
-        soft_spearman_fixed = soft_spearman_validation(
-            y_pred, y, regularization_strength=0.05
+        # Modified Spearman calculations using current regularization strength
+        soft_spearman = soft_spearman_validation(
+            y_pred, y, 
+            regularization_strength=current_strength
         )
         
-        # Log metrics with proper aggregation
+        hard_spearman = hard_spearman_validation(
+            y_pred.cpu().numpy(), 
+            y.cpu().numpy()
+        )
+        
+        # Preserve existing logging structure
         self.log("val_loss", loss,
                  on_step=False, on_epoch=True,
                  logger=True, sync_dist=True,
                  prog_bar=True)
         
-        self.log("val_soft_spearman/actual", soft_spearman_actual.mean(),
+        # Updated Spearman logging
+        self.log("val_soft_spearman", soft_spearman,
                  on_step=False, on_epoch=True,
                  logger=True, sync_dist=True,
                  prog_bar=False)
                  
-        self.log("val_soft_spearman/fixed", soft_spearman_fixed.mean(),
+        self.log("val_hard_spearman", hard_spearman,
                  on_step=False, on_epoch=True,
                  logger=True, sync_dist=True,
                  prog_bar=False)
         
-        # Optional: Log regularization strength for reference
+        # Maintain original regularization strength logging
         self.log("val_reg_strength", torch.tensor(current_strength),
                  on_step=False, on_epoch=True,
                  logger=True, sync_dist=True,
@@ -258,12 +297,19 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     
         return y_pred, y
 
+
     def on_validation_epoch_start(self):
         # Initialize lists to store predictions and targets
         self.val_preds = []
         self.val_targets = []
 
     def on_validation_epoch_end(self):
+        # Freeze BN stats
+        for m in self.modules():
+            if isinstance(m, nn.BatchNorm2d):
+                m.eval()
+
+        
         all_preds = torch.cat(self.val_preds)
         all_targets = torch.cat(self.val_targets)
         
@@ -278,6 +324,11 @@ class GeneExpressionAutoencoder(pl.LightningModule):
                                           all_targets.cpu().numpy())
         self.log("val_hard_spearman", spearman,
                 logger=True, sync_dist=True)
+
+        # Unfreeze BN after validation
+        for m in self.modules():
+            if isinstance(m, nn.BatchNorm2d):
+                m.train()
         
     @rank_zero_only  # Only log on main process
     def on_train_start(self):

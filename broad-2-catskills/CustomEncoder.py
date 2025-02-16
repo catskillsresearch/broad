@@ -13,7 +13,7 @@ class CustomEncoder(nn.Module):
         layers = [
             nn.Conv2d(3, channel_config[0], 3, stride=1, padding=1, bias=False),
             nn.BatchNorm2d(channel_config[0]),
-            nn.ReLU6(inplace=True)
+            nn.LeakyReLU(negative_slope=0.2, inplace=True)  # Correct activation
         ]
         
         # Add configurable residual blocks
@@ -29,16 +29,16 @@ class CustomEncoder(nn.Module):
         layers += [
             nn.Conv2d(channel_config[-1], latent_dim, 1, stride=1, padding=0, bias=False),
             nn.BatchNorm2d(latent_dim),
-            nn.ReLU6(inplace=True),
+            nn.LeakyReLU(negative_slope=0.2, inplace=True),  # Final activation
             nn.AdaptiveAvgPool2d(1)
         ]
         
         self.features = nn.Sequential(*layers)
 
     def _make_layer(self, inp, oup, num_blocks, stride):
-        layers = [InvertedResidual(inp, oup, stride, expand_ratio=6)]  # Changed expansion to expand_ratio
+        layers = [InvertedResidual(inp, oup, stride, expand_ratio=6)]
         for _ in range(1, num_blocks):
-            layers.append(InvertedResidual(oup, oup, 1, expand_ratio=6))  # Changed here too
+            layers.append(InvertedResidual(oup, oup, 1, expand_ratio=6))
         return nn.Sequential(*layers)
     
     def forward(self, x):

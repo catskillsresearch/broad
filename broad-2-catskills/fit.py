@@ -90,6 +90,7 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
                       batch_size=batch_size)
 
     model.to(device).eval()      
+    print(model)
 
     # Calculate stats BEFORE training starts
     model.data_mean = torch.tensor(X.mean(axis=(0,1,2)), device=device)
@@ -107,7 +108,7 @@ if __name__ == "__main__":
     from GeneExpressionAutoencoder import GeneExpressionAutoencoder
     config = OmegaConf.load('resources/config.yaml')
     diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
-    batch_size = 256
+    batch_size = 330
     num_epochs = 1000
     initial_lr = 0.00005
     for diagnosis in diagnoses:
