@@ -85,19 +85,17 @@ class GeneExpressionAutoencoder(pl.LightningModule):
             nn.init.constant_(module.weight, 1)
             nn.init.constant_(module.bias, 0)
     
-    # Add encoder initialization
     def _init_encoder_weights(self, module):
+        # Revised initialization for better gradient flow
         if isinstance(module, (nn.Conv2d, nn.Linear)):
             nn.init.kaiming_normal_(
                 module.weight,
-                mode='fan_in',  # For encoder
+                mode='fan_out',
                 nonlinearity='leaky_relu',
-                a=0.2
+                a=0.1  # Smoother initialization
             )
-        elif isinstance(module, nn.BatchNorm2d):
-            nn.init.constant_(module.weight, 1)
-            nn.init.constant_(module.bias, 0)
-
+            if module.bias is not None:
+                nn.init.constant_(module.bias, 0.01)
           
     def forward(self, x):
         return self.decoder(self.encoder(x))
@@ -125,24 +123,27 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     
         return -self.spearman_rho  # Differentiable loss component
 
-
     def bio_penalty_calc(self, y_pred, y_true):
-        # Compute covariance matrix dynamically with gradients
+        # Revised with eigen decomposition
         cov = self.gene_cov_orig.clone()
-        cov = 0.5 * (cov + cov.T) + 1e-3 * torch.eye(cov.size(0), device=cov.device)
-        L, Q = torch.linalg.eigh(cov)
-
-        min_val = torch.clamp(self.min_eigen, 0.1, 0.9)  # Differentiable clamp
-        max_val = torch.clamp(self.max_eigen, 2.0, 5.0)
-        L_clamped = torch.clamp(L, min=min_val, max=max_val)  # Now tracks gradients
-
-        gene_cov = Q @ torch.diag(L_clamped) @ Q.T  # Now part of computation graph
-    
-        residuals = (y_pred - y_true) / (y_true.std() + 1e-8)
+        cov = 0.5 * (cov + cov.T) + 1e-2 * torch.eye(cov.size(0), device=cov.device)
+        
+        # Perform eigendecomposition
+        L, Q = torch.linalg.eigh(cov)  # Critical missing line
+        
+        # Clamp eigenvalues with gradient tracking
+        min_val = torch.clamp(self.min_eigen, 0.05, 0.5)
+        max_val = torch.clamp(self.max_eigen, 1.5, 8.0)
+        L_clamped = torch.clamp(L, min=min_val, max=max_val)
+        
+        # Reconstruct covariance matrix
+        gene_cov = Q @ torch.diag(L_clamped) @ Q.T
+        
+        # Calculate penalty
+        residuals = (y_pred - y_true) / (y_true.std() + 1e-6)
         penalty = (residuals @ gene_cov) * residuals
-        self.bio_penalty = penalty.mean().clamp(-1.0, 1.0).detach() + penalty.detach().mean()
-        self.log("bio/penalty", self.bio_penalty.item(), on_step=False, on_epoch=True)
-       
+        self.bio_penalty = penalty.mean()
+
     def pairwise_ranking_loss_calc(self, y_pred, y_true):
         # Pairwise ranking loss
         diff = y_pred.unsqueeze(1) - y_pred.unsqueeze(0)
@@ -166,32 +167,32 @@ class GeneExpressionAutoencoder(pl.LightningModule):
 
     def combined_loss(self, y_pred, y_true):
         self.mse_loss_calc(y_pred, y_true)
-        self.bio_penalty_calc(y_pred, y_true)
+        self.bio_penalty_calc(y_pred, y_true) 
         self.pairwise_ranking_loss_calc(y_pred, y_true)
         self.spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
-    
-        # Dynamic weight scheduling based on epoch progress
+
+        # Revised dynamic weighting with earlier spearman focus
         progress = self.current_epoch / self.num_epochs
-        w_mse = 0.05 * (1 - progress)          # Faster decay
-        w_spearman = 1.8 * (0.3 + 0.7*progress) # Earlier focus
-        w_bio = 0.05 * (1 - 0.5*progress)      # Reduced constraint
-        w_rank = 0.5 * (0.2 + 0.8*progress)  # Progressive emphasis
-    
-        # Log all weights with appropriate precision
-        self.log('loss_weights/mse', w_mse, 
-                 on_step=True, on_epoch=True, prog_bar=True, logger=True)
-        self.log('loss_weights/spearman', w_spearman,
-                 on_step=True, on_epoch=True, prog_bar=True, logger=True)
-        self.log('loss_weights/bio', torch.tensor(w_bio),
-                 on_step=False, on_epoch=True, logger=True)
-        self.log('loss_weights/rank', torch.tensor(w_rank),
-                 on_step=False, on_epoch=True, logger=True)
-    
+        warmup = min(1.0, self.current_epoch/10)  # 10 epoch warmup
+        
+        w_mse = 0.1 * (1 - 0.8*progress)  # Slower MSE decay
+        w_spearman = 2.5 * warmup  # Stronger initial spearman focus
+        w_rank = 0.7 * (0.3 + 0.7*progress)  # Progressive ranking
+        w_bio = 0.03 * (1 - 0.5*progress)  # Reduced biological constraint
+
+        # Log weights
+        self.log_dict({
+            'loss_weights/mse': w_mse,
+            'loss_weights/spearman': w_spearman,
+            'loss_weights/rank': w_rank,
+            'loss_weights/bio': w_bio
+        }, on_step=False, on_epoch=True)
+
         return (
             w_mse * self.mse_loss +
-            w_bio * self.bio_penalty +
             w_spearman * self.spearman_loss +
-            w_rank * self.rank_loss
+            w_rank * self.rank_loss +
+            w_bio * self.bio_penalty
         )
         
     def normalize(self, x):
@@ -416,48 +417,29 @@ class GeneExpressionAutoencoder(pl.LightningModule):
             )
 
     def configure_optimizers(self):
-        self.logger.log_hyperparams({
-            "initial_min_eigen": self.min_eigen.item(),
-            "initial_max_eigen": self.max_eigen.item()
-        })
-        # Get essential parameters from model configuration
-        batch_size = self.hparams.get('batch_size', 615)  # Fallback to default
-        total_samples = self.hparams.get('n_training_samples', 50000)  # Add this to __init__
-    
-        # Calculate steps_per_epoch safely
-        steps_per_epoch = (total_samples + batch_size - 1) // batch_size
-        
-        optimizer = torch.optim.AdamW(
-            self.parameters(),
-            lr=self.initial_lr * 5,  # 0.0005
-            betas=(0.95, 0.999),  # Smoother momentum
-            weight_decay=1e-6  # Reduced regularization
-        )
-        
-        scheduler = torch.optim.lr_scheduler.OneCycleLR(
-            optimizer,
-            max_lr=3e-3, base_lr=1e-4,
-            epochs=self.trainer.max_epochs,
-            steps_per_epoch=steps_per_epoch,
-            pct_start=0.4,  # Longer warmup
-            div_factor=10,  # Faster warmup
-            final_div_factor=1e3
+        # Revised optimizer configuration
+        optimizer = AdamW(
+            [{"params": self.encoder.parameters(), "lr": self.initial_lr},
+             {"params": self.decoder.parameters(), "lr": self.initial_lr*2}],
+            weight_decay=1e-5,
+            betas=(0.95, 0.998)
         )
 
-        self.logger.log_hyperparams({
-            "initial_lr": self.initial_lr,
-            "max_lr": 0.0002  # From your OneCycleLR config
-        })
-        
-        return {
-            "optimizer": optimizer,
-            "lr_scheduler": {
-                "scheduler": scheduler,
-                "interval": "step",
-                "frequency": 1
-            }
+        scheduler = {
+            "scheduler": torch.optim.lr_scheduler.OneCycleLR(
+                optimizer,
+                max_lr=[self.initial_lr*3, self.initial_lr*6],
+                epochs=self.trainer.max_epochs,
+                steps_per_epoch=self.trainer.estimated_stepping_batches,
+                pct_start=0.3,
+                div_factor=25,
+                final_div_factor=50
+            ),
+            "interval": "step",
+            "frequency": 1
         }
 
+        return [optimizer], [scheduler]
 
     @torch.no_grad()
     def predict(self, X_batch):
