@@ -16,13 +16,13 @@ warnings.filterwarnings("ignore", message="You are using `torch.load` with `weig
 
 class GeneExpressionAutoencoder(pl.LightningModule):
     def __init__(self, gene_covariance, flavor, initial_lr, 
-                 decoder_input_dim=384,  # Increased encoder capacity
+                 decoder_input_dim=384,  
                  decoder_output_dim=460,
                  n_training_samples=36000, 
                  batch_size=615,
-                 channel_config=[128, 256, 384, 512],
+                 channel_config=[128, 256, 384, 512],  # Adjusted channel config
                  use_checkpoint=True                
-                ):  # New channel plan
+                ):  
         super().__init__()
         self.val_median_mse = MedianMSE()
         self.val_median_mse.to(self.device)  # Add this line
@@ -35,13 +35,13 @@ class GeneExpressionAutoencoder(pl.LightningModule):
             channel_config=channel_config  # First two entries
         )
         self.decoder = ResNetDecoder(
-            input_dim=384, 
+            input_dim=384,
             output_dim=460,
-            channel_config=[256, 384, 512, 640],  # Ensure four channel dimensions
-            blocks_per_layer=[2, 2, 2],      # Reduced number of blocks
-            rank_proj_dim=256,               # Adjusted projection dimension
-            final_hidden_dim=128,            # Reduced final hidden dimension
-            dropout_rate=0.2                 # Adjusted dropout rate
+            channel_config=[128, 256, 384, 512],  # Adjusted to match encoder
+            blocks_per_layer=[2, 2, 2],
+            rank_proj_dim=256,
+            final_hidden_dim=128,
+            dropout_rate=0.2
         )
         self.encoder.apply(self._init_encoder_weights)
         self.decoder.apply(self._init_decoder_weights)
@@ -418,19 +418,19 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         
         optimizer = torch.optim.AdamW(
             self.parameters(),
-            lr=self.initial_lr * 2,  # 0.0001 as intended
-            betas=(0.9, 0.999),
-            weight_decay=1e-5
+            lr=self.initial_lr * 5,  # 0.0005
+            betas=(0.95, 0.999),  # Smoother momentum
+            weight_decay=1e-6  # Reduced regularization
         )
         
         scheduler = torch.optim.lr_scheduler.OneCycleLR(
             optimizer,
-            max_lr=0.0002,
+            max_lr=0.001,  # Higher peak
             epochs=self.trainer.max_epochs,
             steps_per_epoch=steps_per_epoch,
-            pct_start=0.3,
-            div_factor=25,  # Helps with low initial LR
-            final_div_factor=1e4
+            pct_start=0.4,  # Longer warmup
+            div_factor=10,  # Faster warmup
+            final_div_factor=1e3
         )
 
         self.logger.log_hyperparams({
