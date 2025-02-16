@@ -55,6 +55,7 @@ class CustomEncoder(nn.Module):
                 nonlinearity='leaky_relu',
                 a=0.3  # Matches new activation slope
             )
+            module.weight.requires_grad = True  # Explicit enable
         elif isinstance(module, nn.BatchNorm2d):
             nn.init.constant_(module.weight, 1)
             nn.init.constant_(module.bias, 0)

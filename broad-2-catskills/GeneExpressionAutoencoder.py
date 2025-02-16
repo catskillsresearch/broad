@@ -45,8 +45,11 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         )
         self.encoder.apply(self._init_encoder_weights)
         self.decoder.apply(self._init_decoder_weights)
-        # Unfreeze decoder projections
-        for param in self.decoder.input_proj.parameters():
+
+        for param in self.encoder.parameters():  # Explicitly enable gradients
+            param.requires_grad = True
+        
+        for param in self.decoder.parameters():
             param.requires_grad = True
         
         self.mse_loss_fn = nn.MSELoss()
@@ -172,7 +175,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         w_mse = 0.05 * (1 - progress)          # Faster decay
         w_spearman = 1.8 * (0.3 + 0.7*progress) # Earlier focus
         w_bio = 0.05 * (1 - 0.5*progress)      # Reduced constraint
-        w_rank = 0.1                           # Lower priority
+        w_rank = 0.5 * (0.2 + 0.8*progress)  # Progressive emphasis
     
         # Log all weights with appropriate precision
         self.log('loss_weights/mse', w_mse, 
@@ -215,13 +218,8 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     
         self.manual_backward(loss)
 
-        params = (p for p in self.parameters() if p.requires_grad)
-        total_norm = clip_grad_norm_(
-            parameters=params,  # Critical filter [2][4]
-            max_norm=5.0,
-            norm_type=2.0,
-            error_if_nonfinite=True
-        )
+        params = list (self.parameters())
+        total_norm = clip_grad_norm_(params, max_norm=5.0)
         self.gradient_check()
         self.log("train/grad_norm",
                  total_norm.item(),
@@ -231,7 +229,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     
         # Log learning rate after optimizer update
         current_lr = opt.param_groups[0]['lr']
-        self.log("hyperparams/lr (log10)", 
+        self.log("learning_rate_log10", 
                  torch.log10(torch.tensor(current_lr, device=self.device)),
                  on_step=True,
                  on_epoch=False,
@@ -296,18 +294,36 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     
         return y_pred, y
 
+    def on_after_backward(self):
+        for name, param in self.named_parameters():
+            if '_eigen' in name:
+                continue
+            if 'residual_scale' in name:
+                continue
+            if param.grad is None:
+                print(f"No gradient: {name}")
+            else:
+                self.log(f"grad_magnitude/{name}", param.grad.norm())
 
     def on_validation_epoch_start(self):
         # Initialize lists to store predictions and targets
         self.val_preds = []
         self.val_targets = []
 
-    def on_validation_epoch_end(self):
+    def freeze_BN_stats(self):
         # Freeze BN stats
         for m in self.modules():
             if isinstance(m, nn.BatchNorm2d):
                 m.eval()
-
+                
+    def unfreeze_BN_stats(self):
+        # Unfreeze BN after validation
+        for m in self.modules():
+            if isinstance(m, nn.BatchNorm2d):
+                m.train()
+                
+    def on_validation_epoch_end(self):
+        self.freeze_BN_stats()
         
         all_preds = torch.cat(self.val_preds)
         all_targets = torch.cat(self.val_targets)
@@ -323,11 +339,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
                                           all_targets.cpu().numpy())
         self.log("val_hard_spearman", spearman,
                 logger=True, sync_dist=True)
-
-        # Unfreeze BN after validation
-        for m in self.modules():
-            if isinstance(m, nn.BatchNorm2d):
-                m.train()
+        self.unfreeze_BN_stats()
         
     @rank_zero_only  # Only log on main process
     def on_train_start(self):

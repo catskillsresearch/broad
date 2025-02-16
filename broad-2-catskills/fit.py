@@ -110,7 +110,7 @@ if __name__ == "__main__":
     diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
     batch_size = 440
     num_epochs = 1000
-    initial_lr = 0.00005
+    initial_lr = 0.0001
     for diagnosis in diagnoses:
         mask = diagnosis_mask[diagnosis]
         X, y, genecov = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis], gene_covariance[diagnosis]
