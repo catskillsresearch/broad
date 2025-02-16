@@ -108,7 +108,7 @@ if __name__ == "__main__":
     from GeneExpressionAutoencoder import GeneExpressionAutoencoder
     config = OmegaConf.load('resources/config.yaml')
     diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
-    batch_size = 330
+    batch_size = 440
     num_epochs = 1000
     initial_lr = 0.00005
     for diagnosis in diagnoses:

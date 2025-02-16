@@ -196,9 +196,8 @@ class GeneExpressionAutoencoder(pl.LightningModule):
 
     def gradient_check(self):
         for name, param in self.named_parameters():
-            if param.grad is None and name not in ['min_eigen', 'max_eigen']:  # Skip eigen params
+            if param.grad is None and '_eigen' not in name and 'residual_scale' not in name:
                 print(f"No gradient for {name}")
-    
                     
     def training_step(self, batch, batch_idx):
         with torch.no_grad():
