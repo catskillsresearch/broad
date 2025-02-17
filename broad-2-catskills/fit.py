@@ -8,7 +8,7 @@ from find_best_checkpoint import find_best_checkpoint
 
 def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100, log_dir='./logs'):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    torch.set_float32_matmul_precision('highest')
+    torch.set_float32_matmul_precision('high')
     
     # Assuming X and y are your data and labels
     X_train, X_test, y_train, y_test = train_test_split(
@@ -23,7 +23,7 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
                      torch.from_numpy(y_train).float()),
         batch_size=batch_size,
         shuffle=True,
-        num_workers=0,        # No multiprocessing for in-memory data
+        num_workers=4,        # No multiprocessing for in-memory data
         pin_memory=True,
         persistent_workers=False   
         )
@@ -61,7 +61,8 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
     
     # Define trainer
     trainer = Trainer(
-        precision='32-true',  # Keep mixed precision
+        #precision='16-mixed',
+        precision='32-true',
         accelerator='auto',
         enable_model_summary=True,
         benchmark=True, # Enable cudnn benchmarking       
@@ -113,9 +114,9 @@ if __name__ == "__main__":
     from GeneExpressionAutoencoder import GeneExpressionAutoencoder
     config = OmegaConf.load('resources/config.yaml')
     diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
-    batch_size = 256# 128 # 440
+    batch_size = 472 # 346 # 256# 128 # 440
     num_epochs = 1000
-    initial_lr=0.00001
+    initial_lr=3e-5
     for diagnosis in diagnoses[0:1]:
         mask = diagnosis_mask[diagnosis]
         X, y, genecov = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis], gene_covariance[diagnosis]

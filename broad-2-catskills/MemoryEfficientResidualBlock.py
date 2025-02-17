@@ -9,7 +9,7 @@ class MemoryEfficientResidualBlock(nn.Module):
         self.conv2 = nn.Conv1d(out_ch, out_ch, 3, 1, 1, bias=False)
         self.norm2 = nn.BatchNorm1d(out_ch)
         self.downsample = downsample
-        self.residual_scale = residual_scale
+        self.residual_scale = nn.Parameter(torch.tensor([residual_scale], dtype=torch.float32))  # Changed from scalar
         self.activation = nn.GELU()  # Replaced LeakyReLU
 
     def forward(self, x):
@@ -23,4 +23,4 @@ class MemoryEfficientResidualBlock(nn.Module):
         if self.downsample:
             identity = self.downsample(identity)
             
-        return self.activation(x * self.residual_scale + identity)
+        return self.activation(x + identity) * torch.clamp(self.residual_scale, 0.1, 2.0)

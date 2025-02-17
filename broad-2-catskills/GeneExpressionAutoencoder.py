@@ -27,7 +27,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
                  n_training_samples=36000, 
                  batch_size=615,
                  channel_config=[128, 256, 384, 512],  # Adjusted channel config
-                 use_checkpoint=True                
+                 use_checkpoint=False                
                 ):  
         super().__init__()
         self.val_median_mse = MedianMSE()
@@ -73,7 +73,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         
         self.register_buffer('gene_cov_orig', torch.tensor(gene_covariance, dtype=torch.float32))
         self.register_buffer('gene_cov', torch.zeros_like(self.gene_cov_orig))
-        self.use_checkpoint = True  # Toggle for memory/speed tradeoff
+        self.use_checkpoint = False  # Toggle for memory/speed tradeoff
         self.automatic_optimization = False  # Disable auto-optimization
         self.reg_scheduler = None  # Will be initialized in on_fit_start
         for layer in [self.encoder, self.decoder]:
@@ -149,15 +149,21 @@ class GeneExpressionAutoencoder(pl.LightningModule):
                      on_epoch=False,
                      prog_bar=False,  # Avoid clutter
                      logger=True)
+            self.log("metrics/soft_spearman/train_batch",
+                 self.spearman_rho,
+                 on_step=True,
+                 on_epoch=False,
+                 prog_bar=False,  # Avoid clutter
+                 logger=True)
     
         return -self.spearman_rho  # Differentiable loss component
 
     def bio_penalty_calc(self, y_pred, y_true):
         min_eigen, max_eigen = self.get_clamped_eigenvalues()
         cov = self.gene_cov_orig.clone()
+        cov = (cov + cov.T) / 2  # Ensure symmetry
         cov += 1e-3 * torch.eye(cov.size(0), device=cov.device)
-        L, Q = torch.linalg.eigh(cov)
-        
+        L, Q = torch.linalg.eigh(cov)        
         # Use clamped values for validation safety
         L_clamped = torch.clamp(L, min=min_eigen, max=max_eigen)
         
@@ -170,10 +176,10 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.bio_penalty = penalty.mean()
         
         # Add diagnostics for eigenvalues
-        self.log("eigen/raw_min", L.min())
-        self.log("eigen/raw_max", L.max())
-        self.log("eigen/clamped_min", L_clamped.min())
-        self.log("eigen/clamped_max", L_clamped.max())
+        #self.log("eigen/raw_min", L.min())
+        #self.log("eigen/raw_max", L.max())
+        #self.log("eigen/clamped_min", L_clamped.min())
+        #self.log("eigen/clamped_max", L_clamped.max())
 
     def pairwise_ranking_loss_calc(self, y_pred, y_true):
         # Convert to normalized probabilities
@@ -186,7 +192,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         target_top = torch.softmax(y_true/temperature, dim=1)
         
         self.rank_loss = F.kl_div(pred_top, target_top, reduction='batchmean')
-        self.log("batch_rank_loss", self.rank_loss.detach().item())
+        #self.log("batch_rank_loss", self.rank_loss.detach().item())
         
     def mse_loss_calc(self, y_pred, y_true):
         # Calculate MSE component
@@ -222,8 +228,8 @@ class GeneExpressionAutoencoder(pl.LightningModule):
             corr_coef = torch.corrcoef(torch.stack([pred_feature, true_feature]))[0,1]
             correlations.append(corr_coef)
         
-        avg_corr_coef = torch.mean(torch.stack(correlations))
-        self.log("metrics/avg_corr_coef", avg_corr_coef)
+        #avg_corr_coef = torch.mean(torch.stack(correlations))
+        #self.log("metrics/avg_corr_coef", avg_corr_coef)
         
         # Dynamic weighting with gradient stabilization
         progress = self.current_epoch / self.num_epochs
@@ -259,36 +265,29 @@ class GeneExpressionAutoencoder(pl.LightningModule):
                 print(f"No gradient for {name}")
                     
     def training_step(self, batch, batch_idx):
-        with torch.no_grad():
-            self.min_eigen.data = torch.clamp(self.min_eigen.data, 0.1, 0.9)
-            self.max_eigen.data = torch.clamp(self.max_eigen.data, 2.0, 5.0)
-
         x, y = batch
         x = self.normalize(x)
-    
         opt = self.optimizers()
         opt.zero_grad()
-    
         y_pred = self(x)
         loss = self.combined_loss(y_pred, y)
-        self.manual_backward(loss)  # Compute gradients FIRST
-        total_norm = clip_grad_norm_(self.parameters(), max_norm=0.1)
-        self.gradient_check()  # Now checks valid gradients
-        opt.step()
-    
-        # Log learning rate after optimizer update
-        current_lr = opt.param_groups[0]['lr']
-        self.log("learning_rate_log10", 
-                 torch.log10(torch.tensor(current_lr, device=self.device)),
-                 on_step=True,
-                 on_epoch=False,
-                 prog_bar=True,
-                 logger=True,
-                 sync_dist=True)
         
+        # Backward pass with manual gradient computation
+        self.manual_backward(loss)
+        
+        # Increase max_norm to 5.0 to allow larger gradients
+        total_norm = torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=5.0)
+        
+        opt.step()
+        
+        # Logging learning rate and training MSE
+        current_lr = opt.param_groups[0]['lr']
+        self.log("learning_rate_log10", torch.log10(torch.tensor(current_lr, device=self.device)),
+                 on_step=True, on_epoch=False, prog_bar=True, logger=True, sync_dist=True)
         self.log("train_mse", self.mse_loss.detach().item())
-    
+        
         return loss.detach()
+
 
     @torch.no_grad()
     def validation_step(self, batch, batch_idx):
@@ -376,15 +375,13 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         
         # Log median MSE
         median_mse = self.val_median_mse.compute()
-        self.log("val/loss_components/mse_median", median_mse,
-                logger=True, sync_dist=True, rank_zero_only=True)
+        self.log("val/loss_components/mse_median", median_mse, logger=True, sync_dist=True, rank_zero_only=True)
         self.val_median_mse.reset()
         
         # Existing spearman calculation
         spearman = hard_spearman_validation(all_preds.cpu().numpy(), 
                                           all_targets.cpu().numpy())
-        self.log("val_hard_spearman", spearman,
-                logger=True, sync_dist=True)
+        self.log("val_hard_spearman", spearman, logger=True, sync_dist=True)
         self.unfreeze_BN_stats()
         
     @rank_zero_only  # Only log on main process
@@ -393,7 +390,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         super().on_train_start()
         
         # Log initial eigenvalue distribution
-        if self.logger:  # Safety check
+        if False and self.logger:  # Safety check
             with torch.no_grad():
                 self.logger.experiment.add_histogram(
                     "eigenvalues/raw_initial",
@@ -407,26 +404,23 @@ class GeneExpressionAutoencoder(pl.LightningModule):
                 )
 
     def on_train_epoch_end(self):
-        self.log("eigen/min", self.min_eigen, 
-                prog_bar=False, logger=True, on_epoch=True)
-        self.log("eigen/max", self.max_eigen,
-                prog_bar=False, logger=True, on_epoch=True)
+        #self.log("eigen/min", self.min_eigen, prog_bar=False, logger=True, on_epoch=True)
+        #self.log("eigen/max", self.max_eigen,prog_bar=False, logger=True, on_epoch=True)
 
         if self.trainer.global_step % 10 == 0:
             self.gradient_check()
 
         # Existing logging
         current_strength = self.reg_scheduler.get_strength()
-        self.log("reg_strength", current_strength,
-                on_step=False, on_epoch=True, prog_bar=True)
+        #self.log("reg_strength", current_strength, on_step=False, on_epoch=True, prog_bar=True)
         self.reg_scheduler.step()
         
     def on_fit_start(self):
         self.num_epochs = self.trainer.max_epochs
         self.reg_scheduler = RegularizationScheduler(
             total_epochs=self.num_epochs,
-            initial_strength=0.45,  # Reduced initial strength
-            final_strength=0.05     # Tighter final regularization
+            initial_strength=0.1,  # Reduced initial strength
+            final_strength=0.01     # Tighter final regularization
         )
 
         self.to(self.device)
@@ -441,7 +435,7 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.val_preds = []
         self.val_targets = []
 
-        if self.logger:  # Safety check
+        if False and self.logger:  # Safety check
             self.logger.experiment.add_scalar(
                 "eigen/initial_min", 
                 self.min_eigen.item(),
@@ -459,13 +453,13 @@ class GeneExpressionAutoencoder(pl.LightningModule):
             {"params": self.encoder.parameters(), "lr": self.initial_lr},
             {"params": self.decoder.parameters(), "lr": self.initial_lr*1.5}
         ]
-        
         optimizer = AdamW(
             [{"params": self.encoder.parameters(), "lr": self.initial_lr},
-             {"params": self.decoder.parameters(), "lr": self.initial_lr * 1.2}],
+             {"params": self.decoder.parameters(), "lr": self.initial_lr * 0.8}],  # Reduced from 1.2x
             weight_decay=1e-5,
-            betas=(0.9, 0.98)
-        )  
+            betas=(0.9, 0.98),
+            eps=1e-7  # Increased numerical stability
+        )
         scheduler = {
             "scheduler": torch.optim.lr_scheduler.OneCycleLR(
                 optimizer,
