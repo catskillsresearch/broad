@@ -75,6 +75,9 @@ class ResNetDecoder(nn.Module):
         
         self._init_weights()
 
+        assert all([isinstance(layer, nn.Module) for layer in [self.layer1, self.layer2, self.layer3]]), \
+            "All decoder layers must be nn.Module instances for proper checkpointing"
+
     def _init_weights(self):
         for m in self.modules():
             if isinstance(m, (nn.Linear, nn.Conv1d)):
@@ -115,20 +118,22 @@ class ResNetDecoder(nn.Module):
         x = self.conv1(x)
         x = self.bn1(x)
         
-        # Process layers with checkpointing
+        # Process layers with checkpointing guard
         for layer in [self.layer1, self.layer2, self.layer3]:
-            if self.use_checkpoint:
+            if self.training and self.use_checkpoint:  # Critical training-mode check
                 x = checkpoint(layer, x, use_reentrant=False)
-                # Get layer name from instance
-                layer_name = [name for name, mod in self.named_children() if mod is layer][0]
+                # Maintain channel verification
+                layer_name = [name for name, mod in self.named_children() 
+                            if mod is layer][0]
                 expected_channel = self.channel_config[self.layer_order[layer_name]]
                 assert x.size(1) == expected_channel, \
                     f"Channel mismatch: {x.size(1)} vs {expected_channel}"
             else:
-                x = layer(x)
+                x = layer(x)  # Normal forward pass when not training
             
         x = self.avgpool(x).squeeze(-1)
         x = self.rank_projection(x)
         x = torch.cat([x, identity], dim=1)
         x = self.final(x)
         return self.projection(x)
+

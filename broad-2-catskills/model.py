@@ -1,26 +1,53 @@
 import torch
 from torch import nn
+import torch.nn.functional as F
 
 class SpatialAttention(nn.Module):
     def __init__(self, in_channels):
         super().__init__()
-        self.query_conv = nn.Conv2d(in_channels, in_channels//8, kernel_size=1)
-        self.key_conv = nn.Conv2d(in_channels, in_channels//8, kernel_size=1)
-        self.value_conv = nn.Conv2d(in_channels, in_channels, kernel_size=1)
-        self.gamma = nn.Parameter(torch.zeros(1))
+        self.query_conv = nn.Conv2d(in_channels, in_channels//8, 1)
+        self.key_conv = nn.Conv2d(in_channels, in_channels//8, 1)
+        self.value_conv = nn.Conv2d(in_channels, in_channels, 1)
+        
+        # Learnable parameters with Xavier-based initialization
+        self.gamma = nn.Parameter(torch.full((1,), 0.5))  
+        self.channel_scale = nn.Parameter(torch.ones(in_channels))
+        
+        # Modified downsample with GELU and standard conv
+        self.downsample = nn.Sequential(
+            nn.Conv2d(in_channels, in_channels, 3, stride=2, padding=1, 
+                     groups=1, bias=False),  # Changed from depthwise
+            nn.BatchNorm2d(in_channels),
+            nn.GELU()  # Replaced LeakyReLU
+        )
+        
         self.softmax = nn.Softmax(dim=-1)
         
+        # Xavier initialization for attention convolutions
+        nn.init.xavier_uniform_(self.query_conv.weight)
+        nn.init.xavier_uniform_(self.key_conv.weight)
+        nn.init.xavier_uniform_(self.value_conv.weight)
+        nn.init.constant_(self.value_conv.bias, 0.1)
+
     def forward(self, x):
-        batch_size, C, H, W = x.size()
-        proj_query = self.query_conv(x).view(batch_size, -1, H*W).permute(0,2,1)
-        proj_key = self.key_conv(x).view(batch_size, -1, H*W)
-        energy = torch.bmm(proj_query, proj_key)
-        attention = self.softmax(energy)
-        proj_value = self.value_conv(x).view(batch_size, -1, H*W)
+        identity = x
         
-        out = torch.bmm(proj_value, attention.permute(0,2,1))
-        out = out.view(batch_size, C, H, W)
-        return self.gamma * out + ximport torch
+        x_pool = self.downsample(x)
+        batch_size, C, H, W = x.size()
+        
+        # Projections
+        proj_query = self.query_conv(x).view(batch_size, -1, H*W).permute(0, 2, 1)
+        proj_key = self.key_conv(x_pool).view(batch_size, -1, (H//2)*(W//2))
+        
+        # Attention energy calculation
+        energy = torch.bmm(proj_query, proj_key) / (proj_key.size(-1)**0.5 + 1e-6)
+        attention = self.softmax(energy)
+        
+        # Value projection and output
+        proj_value = self.value_conv(x_pool).view(batch_size, -1, (H//2)*(W//2))
+        out = torch.bmm(proj_value, attention.permute(0, 2, 1)).view(batch_size, C, H, W)
+        
+        return self.channel_scale.view(1, -1, 1, 1) * (self.gamma * out + identity)import torch
 from torch import nn
 from InvertedResidual import InvertedResidual
 from SpatialAttention import SpatialAttention
@@ -106,36 +133,49 @@ class InvertedResidual(nn.Module):
         super().__init__()
         self.stride = stride
         assert stride in [1, 2]
-
         hidden_dim = int(round(inp * expand_ratio))
         self.use_res_connect = self.stride == 1 and inp == oup
-        self.residual_scale = nn.Parameter(torch.tensor(residual_scale))  # Learnable scale
-
+        
+        # Learnable residual scale with initialization
+        self.residual_scale = nn.Parameter(torch.full((1,), residual_scale))
+        
         layers = []
         if expand_ratio != 1:
             layers.extend([
                 nn.Conv2d(inp, hidden_dim, 1, 1, 0, bias=False),
                 nn.BatchNorm2d(hidden_dim),
-                nn.LeakyReLU(negative_slope=0.3, inplace=True)  
+                nn.GELU()  # Changed activation
             ])
             
         layers.extend([
             nn.Conv2d(hidden_dim, hidden_dim, 3, stride, 1, 
                      groups=hidden_dim, bias=False),
             nn.BatchNorm2d(hidden_dim),
-            nn.LeakyReLU(negative_slope=0.3, inplace=True),  
+            nn.GELU(),
             nn.Conv2d(hidden_dim, oup, 1, 1, 0, bias=False),
             nn.BatchNorm2d(oup),
-            nn.Dropout2d(0.1)  
+            nn.Dropout2d(0.1)
         ])
+        
+        # Add squeeze-and-excitation
+        self.se = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Conv2d(oup, oup//4, 1),
+            nn.GELU(),
+            nn.Conv2d(oup//4, oup, 1),
+            nn.Hardsigmoid(inplace=True)  # Changed activation
+        )
+        
         self.conv = nn.Sequential(*layers)
-
+            
     def forward(self, x):
-        if self.use_res_connect:
-            return x + self.residual_scale * self.conv(x)  
-        return self.conv(x)
-
-from torch import nn
+        identity = x if self.use_res_connect else None
+        x = self.conv(x)
+        x = x * self.se(x)  # Apply SE to ALL branches
+        
+        if identity is not None:
+            return identity + self.residual_scale * x
+        return xfrom torch import nn
 
 class Permute(nn.Module):
     def __init__(self, *dims):
@@ -158,30 +198,25 @@ class MemoryEfficientResidualBlock(nn.Module):
     def __init__(self, in_ch, out_ch, stride=1, downsample=None, residual_scale=1.0):
         super().__init__()
         self.conv1 = nn.Conv1d(in_ch, out_ch, 3, stride, 1, bias=False)
-        self.norm1 = nn.BatchNorm1d(out_ch)  # Must match conv1's output channels
+        self.norm1 = nn.BatchNorm1d(out_ch)
         self.conv2 = nn.Conv1d(out_ch, out_ch, 3, 1, 1, bias=False)
-        self.norm2 = nn.BatchNorm1d(out_ch)  # Must match conv2's output
+        self.norm2 = nn.BatchNorm1d(out_ch)
         self.downsample = downsample
         self.residual_scale = residual_scale
-        self.relu = nn.LeakyReLU(0.3, inplace=True)
+        self.activation = nn.GELU()  # Replaced LeakyReLU
 
     def forward(self, x):
         identity = x
         x = self.conv1(x)
-        assert x.size(1) == self.norm1.num_features, \
-            f"Norm1 expects {self.norm1.num_features} channels, got {x.size(1)}"
-        x = self.norm1(x)  # Input shape: [B, C, L]
-        x = self.relu(x)
+        x = self.norm1(x)
+        x = self.activation(x)
         x = self.conv2(x)
         x = self.norm2(x)
         
         if self.downsample:
-            identity = self.downsample(identity)  # Critical dimension check
+            identity = self.downsample(identity)
             
-        x = x * self.residual_scale + identity
-        return self.relu(x)
-
-import torch
+        return self.activation(x * self.residual_scale + identity)import torch
 from torch.utils.checkpoint import checkpoint
 from torch import nn
 from Permute import Permute
@@ -258,6 +293,9 @@ class ResNetDecoder(nn.Module):
         
         self._init_weights()
 
+        assert all([isinstance(layer, nn.Module) for layer in [self.layer1, self.layer2, self.layer3]]), \
+            "All decoder layers must be nn.Module instances for proper checkpointing"
+
     def _init_weights(self):
         for m in self.modules():
             if isinstance(m, (nn.Linear, nn.Conv1d)):
@@ -298,36 +336,42 @@ class ResNetDecoder(nn.Module):
         x = self.conv1(x)
         x = self.bn1(x)
         
-        # Process layers with checkpointing
+        # Process layers with checkpointing guard
         for layer in [self.layer1, self.layer2, self.layer3]:
-            if self.use_checkpoint:
+            if self.training and self.use_checkpoint:  # Critical training-mode check
                 x = checkpoint(layer, x, use_reentrant=False)
-                # Get layer name from instance
-                layer_name = [name for name, mod in self.named_children() if mod is layer][0]
+                # Maintain channel verification
+                layer_name = [name for name, mod in self.named_children() 
+                            if mod is layer][0]
                 expected_channel = self.channel_config[self.layer_order[layer_name]]
                 assert x.size(1) == expected_channel, \
                     f"Channel mismatch: {x.size(1)} vs {expected_channel}"
             else:
-                x = layer(x)
+                x = layer(x)  # Normal forward pass when not training
             
         x = self.avgpool(x).squeeze(-1)
         x = self.rank_projection(x)
         x = torch.cat([x, identity], dim=1)
         x = self.final(x)
         return self.projection(x)
+
 class RegularizationScheduler:
-    def __init__(self, total_epochs, initial_strength=1.0, final_strength=0.1):
+    def __init__(self, total_epochs, initial_strength=0.05, final_strength=0.005):
         self.total_epochs = total_epochs
         self.initial = initial_strength
         self.final = final_strength
-        self.current_step = 0 # Track across multiple trainings
-    
+        self.current_step = 0
+        
     def get_strength(self):
-        alpha = min(self.current_step / self.total_epochs, 1.0)
-        return self.initial * (1 - alpha) + self.final * alpha
-    
+        # Linear warmup followed by exponential decay
+        if self.current_step < self.total_epochs//4:
+            return self.initial * (self.current_step/(self.total_epochs//4))
+        decay_progress = (self.current_step - self.total_epochs//4) / (self.total_epochs*3/4)
+        return self.initial * math.exp(-3.0 * decay_progress) + self.final
+        
     def step(self):
-        self.current_step += 1import torch, warnings
+        self.current_step += 1
+import torch, warnings
 import pytorch_lightning as pl
 from CustomEncoder import CustomEncoder
 from ResNetDecoder import ResNetDecoder
@@ -340,6 +384,7 @@ from hard_spearman_validation import hard_spearman_validation
 from torch.nn.utils import clip_grad_norm_
 from pytorch_lightning.utilities import rank_zero_only
 from MedianMSE import MedianMSE
+import torch.nn.functional as F
 
 warnings.filterwarnings("ignore", message="You are using `torch.load` with `weights_only=False`")
 
@@ -401,12 +446,14 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.reg_scheduler = None  # Will be initialized in on_fit_start
 
     def _init_decoder_weights(self, module):
-        # Kaiming init for all linear/conv layers
+        # Xavier init for query_conv layers in decoder
         if isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Linear)):
-            if module.weight.requires_grad:
+            if hasattr(module, '_is_query_conv'):  # Add this flag during layer creation
+                nn.init.xavier_uniform_(module.weight)
+            elif module.weight.requires_grad:
                 nn.init.kaiming_normal_(
                     module.weight, 
-                    mode='fan_out',  # For decoder
+                    mode='fan_out',
                     nonlinearity='leaky_relu',
                     a=0.2
                 )
@@ -414,26 +461,40 @@ class GeneExpressionAutoencoder(pl.LightningModule):
             nn.init.constant_(module.weight, 1)
             nn.init.constant_(module.bias, 0)
     
-    # Add encoder initialization
     def _init_encoder_weights(self, module):
-        if isinstance(module, (nn.Conv2d, nn.Linear)):
+        # Xavier init for query_conv in encoder's SpatialAttention
+        if isinstance(module, nn.Conv2d):
+            if module.kernel_size == (1,1) and module.out_channels == module.in_channels//8:
+                nn.init.xavier_uniform_(module.weight)
+                if module.bias is not None:
+                    nn.init.constant_(module.bias, 0.01)
+            else:
+                nn.init.kaiming_normal_(
+                    module.weight,
+                    mode='fan_out',
+                    nonlinearity='leaky_relu',
+                    a=0.3
+                )
+                if module.bias is not None:
+                    nn.init.constant_(module.bias, 0.01)
+        elif isinstance(module, nn.Linear):
             nn.init.kaiming_normal_(
                 module.weight,
-                mode='fan_in',  # For encoder
+                mode='fan_out',
                 nonlinearity='leaky_relu',
-                a=0.2
+                a=0.3
             )
-        elif isinstance(module, nn.BatchNorm2d):
-            nn.init.constant_(module.weight, 1)
-            nn.init.constant_(module.bias, 0)
 
           
     def forward(self, x):
         return self.decoder(self.encoder(x))
 
     def spearman_correlation_loss(self, y_pred, y_true):
+        y_pred = (y_pred - y_pred.mean()) / (y_pred.std() + 1e-6)
+        y_true = (y_true - y_true.mean()) / (y_true.std() + 1e-6)
+        
         # Keep soft spearman for gradients but make it "harder"
-        reg_strength = min(self.reg_scheduler.get_strength(), 0.03)  # Tighter cap
+        reg_strength = min(self.reg_scheduler.get_strength(), 0.2)  # Tighter cap
         self.spearman_rho = soft_spearman_validation(
             y_pred, 
             y_true, 
@@ -454,31 +515,42 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     
         return -self.spearman_rho  # Differentiable loss component
 
-
     def bio_penalty_calc(self, y_pred, y_true):
-        # Compute covariance matrix dynamically with gradients
+        # Perform eigendecomposition of gene covariance matrix
         cov = self.gene_cov_orig.clone()
-        cov = 0.5 * (cov + cov.T) + 1e-3 * torch.eye(cov.size(0), device=cov.device)
+        cov += 1e-3 * torch.eye(cov.size(0), device=cov.device)  # Add identity regularization
         L, Q = torch.linalg.eigh(cov)
-
-        min_val = torch.clamp(self.min_eigen, 0.1, 0.9)  # Differentiable clamp
-        max_val = torch.clamp(self.max_eigen, 2.0, 5.0)
-        L_clamped = torch.clamp(L, min=min_val, max=max_val)  # Now tracks gradients
-
-        gene_cov = Q @ torch.diag(L_clamped) @ Q.T  # Now part of computation graph
-    
-        residuals = (y_pred - y_true) / (y_true.std() + 1e-8)
+        
+        # Clamp eigenvalues
+        L_clamped = torch.clamp(L, min=self.min_eigen, max=self.max_eigen)
+        
+        # Reconstruct covariance matrix
+        gene_cov = Q @ torch.diag(L_clamped) @ Q.T
+        
+        # Add low-rank adaptation
+        if not hasattr(self, 'cov_adapt'):
+            self.cov_adapt = nn.Parameter(torch.eye(gene_cov.size(0), device=self.device)*0.01)
+        gene_cov = gene_cov + torch.tril(self.cov_adapt @ self.cov_adapt.T)
+        
+        # Riemannian normalization
+        gene_cov = gene_cov / torch.norm(gene_cov, p='fro')
+        
+        residuals = (y_pred - y_true) / (y_true.std() + 1e-6)
         penalty = (residuals @ gene_cov) * residuals
-        self.bio_penalty = penalty.mean().clamp(-1.0, 1.0).detach() + penalty.detach().mean()
-        self.log("bio/penalty", self.bio_penalty.item(), on_step=False, on_epoch=True)
-       
+        self.bio_penalty = penalty.mean()
+
     def pairwise_ranking_loss_calc(self, y_pred, y_true):
-        # Pairwise ranking loss
-        diff = y_pred.unsqueeze(1) - y_pred.unsqueeze(0)
-        target_diff = y_true.unsqueeze(1) - y_true.unsqueeze(0)
-        self.rank_loss = torch.mean(torch.clamp(-diff*target_diff, min=0))      
-        self.log("batch_rank_loss", self.rank_loss.detach().item(),  # [6]
-                 on_step=True, on_epoch=False) 
+        # Convert to normalized probabilities
+        pred_probs = torch.softmax(y_pred, dim=1)
+        target_probs = torch.softmax(y_true, dim=1)
+        
+        # ListNet-style top-1 approximation with temperature
+        temperature = 0.7
+        pred_top = torch.log_softmax(y_pred/temperature, dim=1)
+        target_top = torch.softmax(y_true/temperature, dim=1)
+        
+        self.rank_loss = F.kl_div(pred_top, target_top, reduction='batchmean')
+        self.log("batch_rank_loss", self.rank_loss.detach().item())
         
     def mse_loss_calc(self, y_pred, y_true):
         # Calculate MSE component
@@ -499,30 +571,27 @@ class GeneExpressionAutoencoder(pl.LightningModule):
         self.pairwise_ranking_loss_calc(y_pred, y_true)
         self.spearman_loss = self.spearman_correlation_loss(y_pred, y_true)
     
-        # Dynamic weight scheduling based on epoch progress
+        # Dynamic weighting with gradient stabilization
         progress = self.current_epoch / self.num_epochs
-        w_mse = 0.05 * (1 - progress)          # Faster decay
-        w_spearman = 1.8 * (0.3 + 0.7*progress) # Earlier focus
-        w_bio = 0.05 * (1 - 0.5*progress)      # Reduced constraint
-        w_rank = 0.5 * (0.2 + 0.8*progress)  # Progressive emphasis
-    
-        # Log all weights with appropriate precision
-        self.log('loss_weights/mse', w_mse, 
-                 on_step=True, on_epoch=True, prog_bar=True, logger=True)
-        self.log('loss_weights/spearman', w_spearman,
-                 on_step=True, on_epoch=True, prog_bar=True, logger=True)
-        self.log('loss_weights/bio', torch.tensor(w_bio),
-                 on_step=False, on_epoch=True, logger=True)
-        self.log('loss_weights/rank', torch.tensor(w_rank),
-                 on_step=False, on_epoch=True, logger=True)
-    
-        return (
-            w_mse * self.mse_loss +
-            w_bio * self.bio_penalty +
-            w_spearman * self.spearman_loss +
-            w_rank * self.rank_loss
-        )
+        warmup = min(1.0, self.current_epoch/10)  # Slower warmup
         
+        # Automatic weight balancing
+        w_mse = 0.1 * (1 - progress**2)
+        w_spearman = 4.0 * warmup 
+        w_rank = 0.3 * (0.5 + 0.5*progress)
+        w_bio = 0.05 * (1 - progress)
+        
+        # Gradient normalization
+        spearman_scale = torch.clamp(1.0/(self.spearman_loss.detach() + 1e-6), 0.5, 2.0)
+        mse_scale = torch.clamp(1.0/(self.mse_loss.detach() + 1e-6), 0.5, 2.0)
+        
+        return (
+            w_mse * mse_scale * self.mse_loss +
+            w_spearman * spearman_scale * self.spearman_loss +
+            w_rank * self.rank_loss +
+            w_bio * self.bio_penalty
+        )
+
     def normalize(self, x):
         return ((x - self.data_mean.view(1, 3, 1, 1)) / (self.data_std.view(1, 3, 1, 1) + 1e-8)).to(torch.float32)
 
@@ -544,16 +613,9 @@ class GeneExpressionAutoencoder(pl.LightningModule):
     
         y_pred = self(x)
         loss = self.combined_loss(y_pred, y)
-    
-        self.manual_backward(loss)
-
-        params = list (self.parameters())
-        total_norm = clip_grad_norm_(params, max_norm=5.0)
-        self.gradient_check()
-        self.log("train/grad_norm",
-                 total_norm.item(),
-                 prog_bar=True,
-                 logger=True)
+        self.manual_backward(loss)  # Compute gradients FIRST
+        total_norm = clip_grad_norm_(self.parameters(), max_norm=0.1)
+        self.gradient_check()  # Now checks valid gradients
         opt.step()
     
         # Log learning rate after optimizer update
@@ -743,50 +805,34 @@ class GeneExpressionAutoencoder(pl.LightningModule):
                 self.max_eigen.item(),
                 global_step=0
             )
-
+            
     def configure_optimizers(self):
-        self.logger.log_hyperparams({
-            "initial_min_eigen": self.min_eigen.item(),
-            "initial_max_eigen": self.max_eigen.item()
-        })
-        # Get essential parameters from model configuration
-        batch_size = self.hparams.get('batch_size', 615)  # Fallback to default
-        total_samples = self.hparams.get('n_training_samples', 50000)  # Add this to __init__
-    
-        # Calculate steps_per_epoch safely
-        steps_per_epoch = (total_samples + batch_size - 1) // batch_size
+        # Separate parameter groups with different lr scales
+        params = [
+            {"params": self.encoder.parameters(), "lr": self.initial_lr},
+            {"params": self.decoder.parameters(), "lr": self.initial_lr*1.5}
+        ]
         
-        optimizer = torch.optim.AdamW(
-            self.parameters(),
-            lr=self.initial_lr * 5,  # 0.0005
-            betas=(0.95, 0.999),  # Smoother momentum
-            weight_decay=1e-6  # Reduced regularization
-        )
-        
-        scheduler = torch.optim.lr_scheduler.OneCycleLR(
-            optimizer,
-            max_lr=3e-3, base_lr=1e-4,
-            epochs=self.trainer.max_epochs,
-            steps_per_epoch=steps_per_epoch,
-            pct_start=0.4,  # Longer warmup
-            div_factor=10,  # Faster warmup
-            final_div_factor=1e3
-        )
-
-        self.logger.log_hyperparams({
-            "initial_lr": self.initial_lr,
-            "max_lr": 0.0002  # From your OneCycleLR config
-        })
-        
-        return {
-            "optimizer": optimizer,
-            "lr_scheduler": {
-                "scheduler": scheduler,
-                "interval": "step",
-                "frequency": 1
-            }
+        optimizer = AdamW(
+            [{"params": self.encoder.parameters(), "lr": self.initial_lr},
+             {"params": self.decoder.parameters(), "lr": self.initial_lr * 1.2}],
+            weight_decay=1e-5,
+            betas=(0.9, 0.98)
+        )  
+        scheduler = {
+            "scheduler": torch.optim.lr_scheduler.OneCycleLR(
+                optimizer,
+                max_lr=[self.initial_lr*1.5, self.initial_lr*2.25],
+                epochs=self.trainer.max_epochs,
+                steps_per_epoch=self.trainer.estimated_stepping_batches,
+                pct_start=0.25,
+                div_factor=10,
+                final_div_factor=25
+            ),
+            "interval": "step",
+            "frequency": 1
         }
-
+        return [optimizer], [scheduler]
 
     @torch.no_grad()
     def predict(self, X_batch):
@@ -807,8 +853,8 @@ from find_best_checkpoint import find_best_checkpoint
 
 def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100, log_dir='./logs'):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    torch.set_float32_matmul_precision('medium')
-
+    torch.set_float32_matmul_precision('highest')
+    
     # Assuming X and y are your data and labels
     X_train, X_test, y_train, y_test = train_test_split(
         X, 
@@ -822,11 +868,10 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
                      torch.from_numpy(y_train).float()),
         batch_size=batch_size,
         shuffle=True,
-        num_workers=8,
+        num_workers=0,        # No multiprocessing for in-memory data
         pin_memory=True,
-        persistent_workers=True,
-        prefetch_factor=2  # Lower from default        
-    )
+        persistent_workers=False   
+        )
     test_loader = DataLoader(
         TensorDataset(torch.from_numpy(X_test).permute(0,3,1,2).float(),  # Channel-first
                      torch.from_numpy(y_test).float()),
@@ -861,13 +906,15 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
     
     # Define trainer
     trainer = Trainer(
+        precision='32-true',  # Keep mixed precision
+        accelerator='auto',
+        enable_model_summary=True,
+        benchmark=True, # Enable cudnn benchmarking       
         max_epochs=num_epochs,
         log_every_n_steps=1,
         logger=logger,
         callbacks=[checkpoint_callback, early_stopping],
-        accelerator='auto',
-        devices=1,
-        precision='32-true'
+        devices=1
     )
     checkpoint_dir = os.path.join("logs", "gene_expression", diagnosis, "checkpoints")
     ckpt_path = find_best_checkpoint(checkpoint_dir)  # Implement this
@@ -883,6 +930,10 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
             n_training_samples=len(X),  # Pass actual training data size
             batch_size=batch_size
         )
+        # After loading checkpoint, force gradient computation for SE layers
+        for name, param in model.named_parameters():
+            if 'se' in name and 'encoder' in name:
+                param.requires_grad = True
     else:
         model = Model(genecov, diagnosis, initial_lr, 
                       n_training_samples=len(X),  # Pass actual training data size
@@ -907,10 +958,10 @@ if __name__ == "__main__":
     from GeneExpressionAutoencoder import GeneExpressionAutoencoder
     config = OmegaConf.load('resources/config.yaml')
     diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
-    batch_size = 440
+    batch_size = 256# 128 # 440
     num_epochs = 1000
-    initial_lr=0.0003
-    for diagnosis in diagnoses:
+    initial_lr=0.00001
+    for diagnosis in diagnoses[0:1]:
         mask = diagnosis_mask[diagnosis]
         X, y, genecov = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis], gene_covariance[diagnosis]
         fit(GeneExpressionAutoencoder, X, y, genecov, diagnosis, initial_lr,

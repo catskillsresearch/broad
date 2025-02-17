@@ -16,6 +16,8 @@ def soft_spearman_validation(y_pred, y_true, regularization_strength=0.45):
     Returns:
         Batch-averaged Spearman correlation scalar
     """
+    assert regularization_strength > 0, "regularization_strength = 0 for soft Spearman"
+
     # Compute ranks with automatic mixed precision
     ranks_pred = soft_rank(y_pred, regularization_strength)
     ranks_true = soft_rank(y_true, regularization_strength)

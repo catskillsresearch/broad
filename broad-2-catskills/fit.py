@@ -8,8 +8,8 @@ from find_best_checkpoint import find_best_checkpoint
 
 def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100, log_dir='./logs'):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    torch.set_float32_matmul_precision('medium')
-
+    torch.set_float32_matmul_precision('highest')
+    
     # Assuming X and y are your data and labels
     X_train, X_test, y_train, y_test = train_test_split(
         X, 
@@ -23,11 +23,10 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
                      torch.from_numpy(y_train).float()),
         batch_size=batch_size,
         shuffle=True,
-        num_workers=8,
+        num_workers=0,        # No multiprocessing for in-memory data
         pin_memory=True,
-        persistent_workers=True,
-        prefetch_factor=2  # Lower from default        
-    )
+        persistent_workers=False   
+        )
     test_loader = DataLoader(
         TensorDataset(torch.from_numpy(X_test).permute(0,3,1,2).float(),  # Channel-first
                      torch.from_numpy(y_test).float()),
@@ -62,13 +61,15 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
     
     # Define trainer
     trainer = Trainer(
+        precision='32-true',  # Keep mixed precision
+        accelerator='auto',
+        enable_model_summary=True,
+        benchmark=True, # Enable cudnn benchmarking       
         max_epochs=num_epochs,
         log_every_n_steps=1,
         logger=logger,
         callbacks=[checkpoint_callback, early_stopping],
-        accelerator='auto',
-        devices=1,
-        precision='32-true'
+        devices=1
     )
     checkpoint_dir = os.path.join("logs", "gene_expression", diagnosis, "checkpoints")
     ckpt_path = find_best_checkpoint(checkpoint_dir)  # Implement this
@@ -84,6 +85,10 @@ def fit(Model, X, y, genecov, flavor, initial_lr, batch_size=512, num_epochs=100
             n_training_samples=len(X),  # Pass actual training data size
             batch_size=batch_size
         )
+        # After loading checkpoint, force gradient computation for SE layers
+        for name, param in model.named_parameters():
+            if 'se' in name and 'encoder' in name:
+                param.requires_grad = True
     else:
         model = Model(genecov, diagnosis, initial_lr, 
                       n_training_samples=len(X),  # Pass actual training data size
@@ -108,10 +113,10 @@ if __name__ == "__main__":
     from GeneExpressionAutoencoder import GeneExpressionAutoencoder
     config = OmegaConf.load('resources/config.yaml')
     diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
-    batch_size = 440
+    batch_size = 256# 128 # 440
     num_epochs = 1000
-    initial_lr=0.0003
-    for diagnosis in diagnoses:
+    initial_lr=0.00001
+    for diagnosis in diagnoses[0:1]:
         mask = diagnosis_mask[diagnosis]
         X, y, genecov = X_train_diagnosis[diagnosis], y_train_diagnosis[diagnosis], gene_covariance[diagnosis]
         fit(GeneExpressionAutoencoder, X, y, genecov, diagnosis, initial_lr,
