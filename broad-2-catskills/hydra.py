@@ -19,14 +19,11 @@ def hydra(config):
     
     X_train_diagnosis = {diagnosis: X_train[mask] for diagnosis, mask in diagnosis_mask.items()}
     y_train_diagnosis = {diagnosis: y_train[mask] for diagnosis, mask in diagnosis_mask.items()}
-    
-    print("start genecov")
+
     gene_covariance = {}
     for diagnosis, mask in diagnosis_mask.items():
         cov = np.cov(y_train[mask], rowvar=False)
         # Normalize covariance matrix
         cov = (cov - np.mean(cov)) / (np.std(cov) + 1e-8)
-        gene_covariance[diagnosis] = cov
-    print("end genecov")
-    
+     
     return diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance
