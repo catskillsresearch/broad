@@ -1,5 +1,6 @@
 from lightning.pytorch import LightningModule
 from torch import nn, optim
+import torch
 
 def soft_spearman_proxy(y_hat, y):
     # Standardize predictions and true values along the batch dimension.
