@@ -23,18 +23,21 @@ class GeneEncoderDecoder(LightningModule):
         self.lr = lr
         self.save_hyperparameters()
 
+    def loss_fn(self, y_hat, y):
+        return nn.functional.mse_loss(y_hat, y)
+
     def training_step(self, batch, batch_idx):
         x, y = batch
         z = self.encoder(x)
         y_hat = self.decoder(z)
-        loss = nn.functional.mse_loss(y_hat, y)
+        loss = self.loss_fn(y_hat, y)
         self.log("train_loss", loss, prog_bar=True, on_epoch=True, on_step=False)
         return loss
 
     def validation_step(self, batch, batch_idx):
         x, y = batch
         y_hat = self.decoder(self.encoder(x))
-        loss = nn.functional.mse_loss(y_hat, y)
+        loss = self.loss_fn(y_hat, y)
         # Log the validation loss, aggregated at the end of the epoch
         self.log("val_loss", loss, prog_bar=True, on_epoch=True, on_step=False)
         return loss
@@ -42,7 +45,7 @@ class GeneEncoderDecoder(LightningModule):
     def test_step(self, batch, batch_idx):
         x, y = batch
         y_hat = self.decoder(self.encoder(x)) 
-        loss = nn.functional.mse_loss(y_hat, y)
+        loss = self.loss_fn(y_hat, y)
         self.log("test_loss", loss, prog_bar=True, on_epoch=True, on_step=False)  # Different metric name for test
         return loss
 
