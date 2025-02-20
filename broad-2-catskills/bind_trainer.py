@@ -19,7 +19,7 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             dm.prepare_data()
             
             from GeneEncoderDecoder import GeneEncoderDecoder
-            model = GeneEncoderDecoder(lr=run.config.lr)
+            model = GeneEncoderDecoder(lr=run.config.lr, loss_function = run.config.loss_function)
             print("***************** MAX EPOCHS", run.config.max_epochs)
             print("***************** RUN DIR", wandb.run.dir)
 

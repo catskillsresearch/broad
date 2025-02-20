@@ -1,8 +1,26 @@
 from lightning.pytorch import LightningModule
 from torch import nn, optim
 
+def soft_spearman_proxy(y_hat, y):
+    # Standardize predictions and true values along the batch dimension.
+    y_hat_std = (y_hat - y_hat.mean(dim=0, keepdim=True)) / (y_hat.std(dim=0, keepdim=True) + 1e-6)
+    y_std = (y - y.mean(dim=0, keepdim=True)) / (y.std(dim=0, keepdim=True) + 1e-6)
+    # Compute per-feature correlation (approximate differentiable correlation)
+    corr_per_feature = torch.sum(y_hat_std * y_std, dim=0) / (y_hat_std.shape[0] - 1)
+    # Return the average correlation over features.
+    return corr_per_feature.mean()
+
+def soft_spearman_proxy_loss(y_hat, y):
+    return -soft_spearman_proxy(y_hat, y)
+
+def average_euclidean_distance(y_hat, y):
+    return torch.mean(torch.norm(y_hat - y, p=2, dim=1))
+
+def mean_square_error(y_hat, y):
+    return nn.functional.mse_loss(y_hat, y)
+
 class GeneEncoderDecoder(LightningModule):
-    def __init__(self, lr=1e-3):
+    def __init__(self, lr=1e-3, loss_function = "mean_square_error"):
         super().__init__()
         self.encoder = nn.Sequential(
             nn.Flatten(),
@@ -21,10 +39,15 @@ class GeneEncoderDecoder(LightningModule):
             nn.ReLU()  # Ensures non-negative output
         )
         self.lr = lr
+        self.set_loss_function(loss_function)
         self.save_hyperparameters()
 
+    def set_loss_function(self, loss_function):
+        self.loss_function = loss_function
+        self.lossFn = eval(loss_function)
+
     def loss_fn(self, y_hat, y):
-        return nn.functional.mse_loss(y_hat, y)
+        return self.lossFn(y_hat, y)
 
     def training_step(self, batch, batch_idx):
         x, y = batch
