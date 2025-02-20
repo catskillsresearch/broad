@@ -19,9 +19,17 @@ class ActualDataModule(pl.LightningDataModule):
             full_dataset, 
             [int(0.8*self.num_samples), self.num_samples - int(0.8*self.num_samples)]
         )
-        
+
+        train_size = int(0.80 * self.num_samples)
+        val_size = int(0.15 * self.num_samples)
+        test_size = self.num_samples - train_size - val_size
+        self.train_ds, self.val_ds, self.test_ds = random_split(full_dataset, [train_size, val_size, test_size])
+
     def train_dataloader(self):
         return DataLoader(self.train_ds, batch_size=self.batch_size, shuffle=True, num_workers=15)
     
     def test_dataloader(self):
         return DataLoader(self.test_ds, batch_size=self.batch_size)
+
+    def val_dataloader(self):
+        return DataLoader(self.val_ds, batch_size=self.batch_size, num_workers=15)

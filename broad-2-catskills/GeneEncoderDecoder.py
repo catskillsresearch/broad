@@ -1,7 +1,7 @@
-import pytorch_lightning as pl
+from lightning.pytorch import LightningModule
 from torch import nn, optim
 
-class GeneEncoderDecoder(pl.LightningModule):
+class GeneEncoderDecoder(LightningModule):
     def __init__(self, lr=1e-3):
         super().__init__()
         self.encoder = nn.Sequential(
@@ -28,14 +28,22 @@ class GeneEncoderDecoder(pl.LightningModule):
         z = self.encoder(x)
         y_hat = self.decoder(z)
         loss = nn.functional.mse_loss(y_hat, y)
-        self.log("train_loss", loss, prog_bar=True)
+        self.log("train_loss", loss, prog_bar=True, on_epoch=True, on_step=False)
         return loss
 
+    def validation_step(self, batch, batch_idx):
+        x, y = batch
+        y_hat = self.decoder(self.encoder(x))
+        loss = nn.functional.mse_loss(y_hat, y)
+        # Log the validation loss, aggregated at the end of the epoch
+        self.log("val_loss", loss, prog_bar=True, on_epoch=True, on_step=False)
+        return loss
+    
     def test_step(self, batch, batch_idx):
         x, y = batch
         y_hat = self.decoder(self.encoder(x)) 
         loss = nn.functional.mse_loss(y_hat, y)
-        self.log("test_loss", loss, prog_bar=True)  # Different metric name for test
+        self.log("test_loss", loss, prog_bar=True, on_epoch=True, on_step=False)  # Different metric name for test
         return loss
 
     def configure_optimizers(self):
