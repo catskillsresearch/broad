@@ -1,7 +1,6 @@
 import torch, wandb, os, glob
 import lightning.pytorch as pl
 import torchvision.transforms.v2 as transforms  
-from hydra import hydra
 from lightning.pytorch import LightningModule
 from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import EarlyStopping
@@ -11,9 +10,33 @@ from omegaconf import OmegaConf
 from set_random_seeds import set_random_seeds
 from torch import nn, optim
 from torch.utils.data import DataLoader, TensorDataset, random_split
+from read_assets_from_h5 import read_assets_from_h5
+from load_adata import load_adata
+import numpy as np
+from relabel import relabel
 
 config = OmegaConf.load('resources/config.yaml')
-diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
+diagnoses = ['UC_I', 'UC_NI', 'DC']
+assets, _ = read_assets_from_h5(config.all_h5_balanced_train_fn)
+X_train = assets['img']
+y_train = load_adata(config.all_h5ad_balanced_train_fn, normalize=config.normalize).values
+labels = assets['barcode'][:,0]
+labels = np.vectorize(lambda x: x.decode('utf-8').split('_x')[0])(labels)
+labels = np.vectorize(relabel)(labels)
+diagnosis_mask = {label: labels == label for label in diagnoses}
+
+# Input validation
+assert not np.isnan(X_train).any(), "NaN values found in training images"
+assert not np.isinf(y_train).any(), "Inf values found in training labels"
+
+X_train_diagnosis = {diagnosis: X_train[mask] for diagnosis, mask in diagnosis_mask.items()}
+y_train_diagnosis = {diagnosis: y_train[mask] for diagnosis, mask in diagnosis_mask.items()}
+
+gene_covariance = {}
+for diagnosis, mask in diagnosis_mask.items():
+    genes_matrix = y_train[mask]
+    centered = genes_matrix - genes_matrix.mean(axis=0)
+    gene_covariance[diagnosis] =  (centered.T @ centered) / (genes_matrix.shape[0] - 1)
 
 sweep_config = {
     "method": "grid",
@@ -22,11 +45,11 @@ sweep_config = {
         "diagnosis": {"values": diagnoses[0:1]},                      # , 'UC_NI', 'DC']
         "precision": {"values": ["16-mixed"]}, # , "32-true"]},
         "cudnn_benchmark": {"values": [False]}, # True, False}},
-        "loss_function": {"values": ["mse_to_spearman_loss"]}, 
+        "loss_function": {"values": ["covariance_aware_loss"]}, # "mse_to_spearman_loss"]}, 
         # "mean_square_error", "average_euclidean_distance", "soft_spearman_proxy_loss",
         "batch_size": {"value": 36000},
         "max_epochs": {"value": 1000},
-        "lr": {"values": [1e-2, 1e-3, 1e-4]},
+        "lr": {"values": [1e-4]}, # 1e-2, 1e-3, 
         "float32_matmul_precision": {"value": "high"},
     }
 }
@@ -79,27 +102,36 @@ def soft_spearman_proxy(y_hat, y):
     # Return the average correlation over features.
     return corr_per_feature.mean()
 
-def average_euclidean_distance(y_hat, y):
+def average_euclidean_distance(y_hat, y, gene_covariance):
     return torch.mean(torch.norm(y_hat - y, p=2, dim=1))
 
-def soft_spearman_proxy_loss(y_hat, y):
+def soft_spearman_proxy_loss(y_hat, y, gene_covariance):
     return -soft_spearman_proxy(y_hat, y)
 
-def mean_square_error(y_hat, y):
+def mean_square_error(y_hat, y, gene_covariance):
     return nn.functional.mse_loss(y_hat, y)
 
 def smooth_transition(x, threshold, sharpness=20):  # Reduced from 100
     return 1 / (1 + torch.exp(-sharpness * (x - threshold)))
 
-def mse_to_spearman_loss(y_hat, y, mse_threshold=0.3):  # Increased threshold
+def mse_to_spearman_loss(y_hat, y, gene_covariance, mse_threshold=0.3):  # Increased threshold
     mse = mean_square_error(y_hat, y)
     spearman = soft_spearman_proxy_loss(y_hat, y)
     weight = smooth_transition(mse, mse_threshold)
     combined = weight * mse + (1 - weight) * spearman   
     return combined
 
+def covariance_aware_loss(y_hat, y, gene_covariance):
+    residuals = y_hat - y  # (batch_size, 460)
+    
+    # Batch-friendly quadratic form
+    quad_form = torch.einsum('bi,ij,bj->b', residuals, gene_covariance, residuals)
+    
+    return torch.mean(quad_form)  # Scalar loss
+
+
 class GeneEncoderDecoder(LightningModule):
-    def __init__(self, lr=1e-3, loss_function = "mean_square_error"):
+    def __init__(self, lr=1e-3, loss_function = "mean_square_error", gene_covariance=None):
         super().__init__()
         # Simplified encoder with strategic dropout
         self.encoder = nn.Sequential(
@@ -113,7 +145,6 @@ class GeneEncoderDecoder(LightningModule):
             nn.ReLU(),
             nn.Dropout(0.1)  # Minimal dropout in final layer
         )
-
         # Simplified decoder with targeted dropout
         self.decoder = nn.Sequential(
             nn.Linear(256, 512),
@@ -122,12 +153,17 @@ class GeneEncoderDecoder(LightningModule):
             nn.Dropout(0.2),  # Matched encoder dropout
             nn.Linear(512, 460)  # Direct to output
         )
-
         self.lr = lr
         self.set_loss_function(loss_function)
         # Initialize containers to store outputs for weighted aggregation
         self._val_step_outputs = []
         self._test_step_outputs = []
+        # Covariance matrix
+        # https://www.perplexity.ai/search/this-model-is-not-getting-a-te-a.lXXzCtQGCD.OpiF1KzCg
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.gene_covariance = torch.from_numpy(gene_covariance).float().to(device)
+        assert self.gene_covariance.shape == (460, 460), "Must be square matrix matching gene count"
+        assert torch.allclose(self.gene_covariance, self.gene_covariance.T), "Should be symmetric"
         self.save_hyperparameters()
 
     def set_loss_function(self, loss_function):
@@ -135,7 +171,7 @@ class GeneEncoderDecoder(LightningModule):
         self.lossFn = eval(loss_function)
 
     def loss_fn(self, y_hat, y):
-        return self.lossFn(y_hat, y)
+        return self.lossFn(y_hat, y, self.gene_covariance)
 
     def training_step(self, batch, batch_idx):
         x, y = batch
@@ -220,11 +256,11 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             torch.set_float32_matmul_precision(run.config.float32_matmul_precision)
             dgn = run.config.diagnosis
             mask = diagnosis_mask[dgn]
-            images, genes, genecov = X_train_diagnosis[dgn], y_train_diagnosis[dgn], gene_covariance
+            images, genes, genecov = X_train_diagnosis[dgn], y_train_diagnosis[dgn], gene_covariance[dgn]
             run.name = f"genes_{run.config.diagnosis}_{run.config.loss_function}_{run.config.lr}"   
             dm = ActualDataModule(images, genes, batch_size=run.config.batch_size)
             dm.prepare_data()
-            model = GeneEncoderDecoder(lr=run.config.lr, loss_function = run.config.loss_function)
+            model = GeneEncoderDecoder(lr=run.config.lr, gene_covariance = genecov, loss_function = run.config.loss_function)
             # Initialize checkpoint callback first
             checkpoint_callback = ModelCheckpoint(
                 monitor="val_loss",
@@ -240,7 +276,6 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
                 try:
                     # Get best model path through official callback property
                     best_path = checkpoint_callback.best_model_path
-                    
                     # Validate path exists and has correct format
                     if best_path and os.path.isfile(best_path) and best_path.endswith(".ckpt"):
                         ckpt_path = best_path
