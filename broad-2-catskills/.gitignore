@@ -6,3 +6,4 @@ test-precisions
 wandb
 gene-autoencoder
 gene-encoder-decoder
+checkpoints

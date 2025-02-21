@@ -1,7 +1,18 @@
-from omegaconf import OmegaConf
-config = OmegaConf.load('resources/config.yaml')
-
+import lightning.pytorch as pl
+import torch, wandb
+import torchvision.transforms.v2 as transforms  
 from hydra import hydra
+from lightning.pytorch import LightningModule
+from lightning.pytorch import Trainer
+from lightning.pytorch.callbacks import EarlyStopping
+from lightning.pytorch.callbacks import ModelCheckpoint 
+from lightning.pytorch.loggers import WandbLogger
+from omegaconf import OmegaConf
+from set_random_seeds import set_random_seeds
+from torch import nn, optim
+from torch.utils.data import DataLoader, TensorDataset, random_split
+
+config = OmegaConf.load('resources/config.yaml')
 diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance = hydra(config)
 
 sweep_config = {
@@ -14,16 +25,11 @@ sweep_config = {
         "loss_function": {"values": ["mse_to_spearman_loss"]}, 
         # "mean_square_error", "average_euclidean_distance", "soft_spearman_proxy_loss",
         "batch_size": {"value": 36000},
-        "max_epochs": {"value": 200},
+        "max_epochs": {"value": 1000},
         "lr": {"value": 1e-3},
         "float32_matmul_precision": {"value": "high"},
     }
 }
-
-import torch
-import lightning.pytorch as pl
-from torch.utils.data import DataLoader, TensorDataset, random_split
-import torchvision.transforms.v2 as transforms  
 
 class ActualDataModule(pl.LightningDataModule):
     def __init__(self, images, genes, batch_size=512):
@@ -47,26 +53,22 @@ class ActualDataModule(pl.LightningDataModule):
             self.train_ds,
             batch_size=self.batch_size,
             shuffle=True,
-            num_workers=1
+            num_workers=4
         )
 
     def val_dataloader(self):
         return DataLoader(
             self.val_ds,
             batch_size=self.batch_size,
-            num_workers=1
+            num_workers=4
         )
 
     def test_dataloader(self):
         return DataLoader(
             self.test_ds,
             batch_size=self.batch_size,
-            num_workers=1
+            num_workers=4
         )
-
-from lightning.pytorch import LightningModule
-from torch import nn, optim
-import torch
 
 def soft_spearman_proxy(y_hat, y):
     # Standardize predictions and true values along the batch dimension.
@@ -92,10 +94,8 @@ def smooth_transition(x, threshold, sharpness=20):  # Reduced from 100
 def mse_to_spearman_loss(y_hat, y, mse_threshold=0.3):  # Increased threshold
     mse = mean_square_error(y_hat, y)
     spearman = soft_spearman_proxy_loss(y_hat, y)
-    
     weight = smooth_transition(mse, mse_threshold)
-    combined = weight * mse + (1 - weight) * spearman
-    
+    combined = weight * mse + (1 - weight) * spearman   
     return combined
 
 class GeneEncoderDecoder(LightningModule):
@@ -200,37 +200,36 @@ class GeneEncoderDecoder(LightningModule):
         }
         return [optimizer], [scheduler]
 
+checkpoint_callback = ModelCheckpoint(
+    monitor="val_loss",
+    mode="min",
+    save_top_k=1,
+    filename="best-{epoch:02d}-{val_loss:.2f}",
+    auto_insert_metric_name=False,
+    dirpath="checkpoints/"  # Explicit save directory
+)
+
+early_stop_callback = EarlyStopping(
+    monitor="val_loss",      # metric to monitor
+    min_delta=0.001,         # minimum change to qualify as an improvement
+    patience=10,             # number of epochs with no improvement to wait before stopping
+    verbose=True,            # log when early stopping is triggered
+    mode="min"               # we want the metric to decrease
+)
+
 def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance):
     def trainer():
-        import wandb
         with wandb.init() as run:
-            from set_random_seeds import set_random_seeds
             set_random_seeds()
-
-            import torch
             torch.backends.cudnn.benchmark = run.config.cudnn_benchmark
             torch.set_float32_matmul_precision(run.config.float32_matmul_precision)
-
             dgn = run.config.diagnosis
             mask = diagnosis_mask[dgn]
             images, genes, genecov = X_train_diagnosis[dgn], y_train_diagnosis[dgn], gene_covariance
             run.name = f"genes_{run.config.diagnosis}_{run.config.loss_function}"   
-
             dm = ActualDataModule(images, genes, batch_size=run.config.batch_size)
             dm.prepare_data()
-            
             model = GeneEncoderDecoder(lr=run.config.lr, loss_function = run.config.loss_function)
-
-            from lightning.pytorch import Trainer
-            from lightning.pytorch.callbacks import EarlyStopping
-            from lightning.pytorch.loggers import WandbLogger
-            early_stop_callback = EarlyStopping(
-                monitor="val_loss",      # metric to monitor
-                min_delta=0.001,         # minimum change to qualify as an improvement
-                patience=10,             # number of epochs with no improvement to wait before stopping
-                verbose=True,            # log when early stopping is triggered
-                mode="min"               # we want the metric to decrease
-            )
             pltrainer = Trainer(
                 precision=run.config.precision,
                 max_epochs=run.config.max_epochs,
@@ -238,18 +237,15 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
                 enable_progress_bar=True,
                 gradient_clip_val=0.5,  # Helps with FP16 stability
                 log_every_n_steps=1,
-                callbacks=[early_stop_callback],  # add early stopping callback here
+                callbacks=[early_stop_callback, checkpoint_callback],  # add early stopping callback here
                 #profiler="simple",
                 #callbacks=[pl.callbacks.DeviceStatsMonitor()],  # New callback
             )
             pltrainer.fit(model, datamodule=dm)
             pltrainer.test(model, datamodule=dm)
-
     return trainer
 
 trainer = bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance)
-
-import wandb
 sweep_id = wandb.sweep(sweep_config, project="gene-encoder-decoder")
 wandb.agent(sweep_id, trainer, count=3)
 wandb.finish()
