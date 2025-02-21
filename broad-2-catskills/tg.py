@@ -1,10 +1,7 @@
-import torch, wandb, os, glob
+import torch, wandb, os
 import lightning.pytorch as pl
-import torchvision.transforms.v2 as transforms  
-from lightning.pytorch import LightningModule
-from lightning.pytorch import Trainer
-from lightning.pytorch.callbacks import EarlyStopping
-from lightning.pytorch.callbacks import ModelCheckpoint 
+from lightning.pytorch import LightningModule, Trainer
+from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
 from lightning.pytorch.loggers import WandbLogger
 from omegaconf import OmegaConf
 from set_random_seeds import set_random_seeds
@@ -15,12 +12,14 @@ from load_adata import load_adata
 import numpy as np
 from relabel import relabel
 
+# Load configuration and data
 config = OmegaConf.load('resources/config.yaml')
 diagnoses = ['UC_I', 'UC_NI', 'DC']
+
 assets, _ = read_assets_from_h5(config.all_h5_balanced_train_fn)
 X_train = assets['img']
 y_train = load_adata(config.all_h5ad_balanced_train_fn, normalize=config.normalize).values
-labels = assets['barcode'][:,0]
+labels = assets['barcode'][:, 0]
 labels = np.vectorize(lambda x: x.decode('utf-8').split('_x')[0])(labels)
 labels = np.vectorize(relabel)(labels)
 diagnosis_mask = {label: labels == label for label in diagnoses}
@@ -33,23 +32,26 @@ X_train_diagnosis = {diagnosis: X_train[mask] for diagnosis, mask in diagnosis_m
 y_train_diagnosis = {diagnosis: y_train[mask] for diagnosis, mask in diagnosis_mask.items()}
 
 gene_covariance = {}
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 for diagnosis, mask in diagnosis_mask.items():
     genes_matrix = y_train[mask]
     centered = genes_matrix - genes_matrix.mean(axis=0)
-    gene_covariance[diagnosis] =  (centered.T @ centered) / (genes_matrix.shape[0] - 1)
+    genecov = (centered.T @ centered) / (genes_matrix.shape[0] - 1)
+    gene_covariance[diagnosis] = torch.from_numpy(genecov).float().to(device)
 
 sweep_config = {
     "method": "grid",
     "metric": {"name": "train_loss", "goal": "minimize"},
     "parameters": {
-        "diagnosis": {"values": diagnoses[0:1]},                      # , 'UC_NI', 'DC']
-        "precision": {"values": ["16-mixed"]}, # , "32-true"]},
-        "cudnn_benchmark": {"values": [False]}, # True, False}},
-        "loss_function": {"values": ["covariance_aware_loss"]}, # "mse_to_spearman_loss"]}, 
-        # "mean_square_error", "average_euclidean_distance", "soft_spearman_proxy_loss",
+        "diagnosis": {"values": diagnoses[0:1]},
+        "precision": {"values": ["16-mixed"]},
+        "cudnn_benchmark": {"values": [False]},
+        "loss_function": {"values": [
+            "hybrid_loss"  # New loss function option
+        ]},
         "batch_size": {"value": 36000},
         "max_epochs": {"value": 1000},
-        "lr": {"values": [1e-4]}, # 1e-2, 1e-3, 
+        "lr": {"values": [1e-4]},
         "float32_matmul_precision": {"value": "high"},
     }
 }
@@ -60,7 +62,7 @@ class ActualDataModule(pl.LightningDataModule):
         self.batch_size = batch_size
         self.images = torch.from_numpy(images).float()
         self.genes = torch.from_numpy(genes).float()
-        self.setup()  # Force immediate setup for manual loader access
+        self.setup()
 
     def setup(self, stage=None):
         full_dataset = TensorDataset(self.images, self.genes)
@@ -93,14 +95,6 @@ class ActualDataModule(pl.LightningDataModule):
             num_workers=4
         )
 
-def soft_spearman_proxy(y_hat, y):
-    # Standardize predictions and true values along the batch dimension.
-    y_hat_std = (y_hat - y_hat.mean(dim=0, keepdim=True)) / (y_hat.std(dim=0, keepdim=True) + 1e-6)
-    y_std = (y - y.mean(dim=0, keepdim=True)) / (y.std(dim=0, keepdim=True) + 1e-6)
-    # Compute per-feature correlation (approximate differentiable correlation)
-    corr_per_feature = torch.sum(y_hat_std * y_std, dim=0) / (y_hat_std.shape[0] - 1)
-    # Return the average correlation over features.
-    return corr_per_feature.mean()
 
 def average_euclidean_distance(y_hat, y, gene_covariance):
     return torch.mean(torch.norm(y_hat - y, p=2, dim=1))
@@ -111,157 +105,182 @@ def soft_spearman_proxy_loss(y_hat, y, gene_covariance):
 def mean_square_error(y_hat, y, gene_covariance):
     return nn.functional.mse_loss(y_hat, y)
 
-def smooth_transition(x, threshold, sharpness=20):  # Reduced from 100
+def smooth_transition(x, threshold, sharpness=20):
     return 1 / (1 + torch.exp(-sharpness * (x - threshold)))
 
-def mse_to_spearman_loss(y_hat, y, gene_covariance, mse_threshold=0.3):  # Increased threshold
+def mse_to_spearman_loss(y_hat, y, gene_covariance, mse_threshold=0.3):
     mse = mean_square_error(y_hat, y)
-    spearman = soft_spearman_proxy_loss(y_hat, y)
+    spearman = soft_spearman_proxy_loss(y_hat, y, gene_covariance)
     weight = smooth_transition(mse, mse_threshold)
-    combined = weight * mse + (1 - weight) * spearman   
-    return combined
+    return weight * mse + (1 - weight) * spearman
+
+def soft_spearman_proxy(y_hat, y):
+    y_hat_std = (y_hat - y_hat.mean(dim=0, keepdim=True)) / (y_hat.std(dim=0, keepdim=True) + 1e-6)
+    y_std = (y - y.mean(dim=0, keepdim=True)) / (y.std(dim=0, keepdim=True) + 1e-6)
+    corr_per_feature = torch.sum(y_hat_std * y_std, dim=0) / (y_hat_std.shape[0] - 1)
+    return corr_per_feature.mean()
 
 def covariance_aware_loss(y_hat, y, gene_covariance):
     residuals = y_hat - y  # (batch_size, 460)
-    
-    # Batch-friendly quadratic form
     quad_form = torch.einsum('bi,ij,bj->b', residuals, gene_covariance, residuals)
-    
-    return torch.mean(quad_form)  # Scalar loss
+    return torch.mean(quad_form)
 
+class HybridLoss(nn.Module):
+    def __init__(self, transition_epochs=100):
+        super().__init__()
+        self.register_buffer('transition_epochs', torch.tensor(transition_epochs, dtype=torch.int64))
+        self.register_buffer('cov_ema', torch.tensor(0.0))  # Changed to buffer
+        self.alpha = 0.95
+        self.register_buffer('current_epoch', torch.tensor(0, dtype=torch.int64))
+
+    def forward(self, y_hat, y, gene_covariance):
+        cov_loss = covariance_aware_loss(y_hat, y, gene_covariance)
+        spear_loss = -soft_spearman_proxy(y_hat, y)
+        
+        # Update EMA with tensor operations
+        self.cov_ema.data = self.alpha * self.cov_ema + (1 - self.alpha) * cov_loss.detach()
+        
+        if self.current_epoch < self.transition_epochs:
+            phase_progress = self.current_epoch.float() / self.transition_epochs.float()
+            cov_weight = 1 - phase_progress
+        else:
+            # Maintain tensor operations for entire calculation
+            rel_change = (cov_loss.detach() - self.cov_ema).abs() / (self.cov_ema + 1e-8)
+            cov_weight = torch.sigmoid(10 * (rel_change - torch.tensor(0.05, device=rel_change.device)))
+        
+        # Normalization with tensor-safe operations
+        cov_scale = 1 / (self.cov_ema + 1e-8)
+        spear_scale = 1 / (spear_loss.detach().abs() + 1e-8)
+        
+        return cov_weight * cov_loss * cov_scale + (1 - cov_weight) * spear_loss * spear_scale
 
 class GeneEncoderDecoder(LightningModule):
-    def __init__(self, lr=1e-3, loss_function = "mean_square_error", gene_covariance=None):
+    def __init__(self, lr=1e-3, loss_function="mean_square_error", 
+                 gene_covariance=None):
         super().__init__()
-        # Simplified encoder with strategic dropout
+        
+        # Encoder with increased capacity (1024 hidden units)
         self.encoder = nn.Sequential(
             nn.Flatten(),
-            nn.Linear(32*32*3, 512),  # Reduced from 1024
+            nn.Linear(32*32*3, 1024),
+            nn.BatchNorm1d(1024),
+            nn.ReLU(),
+            nn.Dropout(0.2),
+            nn.Linear(1024, 512),
             nn.BatchNorm1d(512),
             nn.ReLU(),
-            nn.Dropout(0.2),  # Reduced dropout rate for smaller network
-            nn.Linear(512, 256),
-            nn.BatchNorm1d(256),
-            nn.ReLU(),
-            nn.Dropout(0.1)  # Minimal dropout in final layer
+            nn.Dropout(0.1)
         )
-        # Simplified decoder with targeted dropout
+
+        # Decoder with increased capacity (1024 hidden units)
         self.decoder = nn.Sequential(
-            nn.Linear(256, 512),
-            nn.BatchNorm1d(512),
+            nn.Linear(512, 1024),
+            nn.BatchNorm1d(1024),
             nn.ReLU(),
-            nn.Dropout(0.2),  # Matched encoder dropout
-            nn.Linear(512, 460)  # Direct to output
+            nn.Dropout(0.2),
+            nn.Linear(1024, 460)
         )
+
         self.lr = lr
+        self.gene_covariance = gene_covariance
+       
+        # Set the loss function dynamically
         self.set_loss_function(loss_function)
-        # Initialize containers to store outputs for weighted aggregation
-        self._val_step_outputs = []
-        self._test_step_outputs = []
-        # Covariance matrix
-        # https://www.perplexity.ai/search/this-model-is-not-getting-a-te-a.lXXzCtQGCD.OpiF1KzCg
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.gene_covariance = torch.from_numpy(gene_covariance).float().to(device)
-        assert self.gene_covariance.shape == (460, 460), "Must be square matrix matching gene count"
-        assert torch.allclose(self.gene_covariance, self.gene_covariance.T), "Should be symmetric"
-        self.save_hyperparameters()
 
     def set_loss_function(self, loss_function):
+        """Set the loss function dynamically based on the configuration."""
         self.loss_function = loss_function
-        self.lossFn = eval(loss_function)
+        if loss_function == "hybrid_loss":
+            self.lossFn = HybridLoss(transition_epochs=100)  # Longer transition period
+        else:
+            self.lossFn = eval(loss_function)
 
     def loss_fn(self, y_hat, y):
+        """Compute the loss using the selected loss function."""
+        if isinstance(self.lossFn, HybridLoss):
+            return self.lossFn(y_hat, y, self.gene_covariance)
         return self.lossFn(y_hat, y, self.gene_covariance)
 
+    def on_train_epoch_start(self):
+        """Update the current epoch for the HybridLoss."""
+        if isinstance(self.lossFn, HybridLoss):
+            self.lossFn.current_epoch = torch.tensor(
+                self.current_epoch,
+                dtype=torch.int64,
+                device=self.lossFn.current_epoch.device
+            )
+
     def training_step(self, batch, batch_idx):
+        """Perform a single training step."""
         x, y = batch
-        z = self.encoder(x)
-        y_hat = self.decoder(z)
+        y_hat = self.decoder(self.encoder(x))
         loss = self.loss_fn(y_hat, y)
         self.log("train_loss", loss, prog_bar=True, on_epoch=True, on_step=False)
         return loss
 
     def validation_step(self, batch, batch_idx):
+        """Perform a single validation step."""
         x, y = batch
         y_hat = self.decoder(self.encoder(x))
-        loss = self.loss_fn(y_hat, y)
-        batch_size = x.size(0)
-        # Save the loss and batch size for later aggregation
-        self._val_step_outputs.append({"loss": loss, "batch_size": batch_size})
-        # Log the per-batch value if desired
-        self.log("val_loss", loss, prog_bar=True, on_epoch=True, on_step=False)
-
-    def on_validation_epoch_end(self):
-        total_loss = 0.0
-        total_samples = 0
-        for out in self._val_step_outputs:
-            # Multiply the per-batch average loss by the batch size
-            total_loss += out["loss"].item() * out["batch_size"]
-            total_samples += out["batch_size"]
-        avg_loss = total_loss / total_samples if total_samples > 0 else 0.0
-        self.log("avg_val_loss", avg_loss, prog_bar=True)
-        # Clear the stored outputs for the next epoch
-        self._val_step_outputs.clear()
+        val_loss = self.loss_fn(y_hat, y)
+        self.log("val_loss", val_loss, prog_bar=True)
+        return val_loss
 
     def test_step(self, batch, batch_idx):
+        """Perform a single test step."""
         x, y = batch
         y_hat = self.decoder(self.encoder(x))
-        loss = self.loss_fn(y_hat, y)
-        batch_size = x.size(0)
-        self._test_step_outputs.append({"test_loss": loss, "batch_size": batch_size})
-        # For test_step returning a loss is optional here
-        return loss
+        test_loss = self.loss_fn(y_hat, y)
+        self.log("test_loss", test_loss)
+        return test_loss
 
-    def on_test_epoch_end(self):
-        total_loss = 0.0
-        total_samples = 0
-        for out in self._test_step_outputs:
-            total_loss += out["test_loss"].item() * out["batch_size"]
-            total_samples += out["batch_size"]
-        avg_loss = total_loss / total_samples if total_samples > 0 else 0.0
-        self.log("avg_test_loss", avg_loss, prog_bar=True)
-        self._test_step_outputs.clear()
-    
     def configure_optimizers(self):
-        optimizer = optim.Adam(self.parameters(), lr=self.lr, weight_decay=1e-4)
-        scheduler = {
-            "scheduler": torch.optim.lr_scheduler.ReduceLROnPlateau(
-                optimizer, 
-                patience=3,
-                verbose=True
-            ),
-            "monitor": "val_loss",
-            "interval": "epoch",
-            "frequency": 1
-        }
-        return [optimizer], [scheduler]
+        """Define optimizer and learning rate scheduler."""
+        optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
+        
+        # Optional: Add a learning rate scheduler
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+            optimizer,
+            mode="min",
+            factor=0.5,
+            patience=5,
+            verbose=True
+        )
+        
+        return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "monitor": "val_loss"}}
 
 class ResetEarlyStopping(EarlyStopping):
+    """Custom EarlyStopping to reset internal state when resuming training."""
     def on_load_checkpoint(self, trainer, pl_module, checkpoint) -> None:
         super().on_load_checkpoint(trainer, pl_module, checkpoint)
-        
-        # Preserve best score but reset patience counters
         self.wait_count = 0
         self.stopped_epoch = 0
-        
-        # Initialize best_score if None (critical fix)
         if self.best_score is None:
             self.best_score = torch.tensor(torch.inf if self.mode == "min" else -torch.inf)
 
 def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance):
+    """Bind the trainer to specific diagnosis and data."""
     def trainer():
         with wandb.init() as run:
             set_random_seeds()
             torch.backends.cudnn.benchmark = run.config.cudnn_benchmark
             torch.set_float32_matmul_precision(run.config.float32_matmul_precision)
+            
             dgn = run.config.diagnosis
             mask = diagnosis_mask[dgn]
             images, genes, genecov = X_train_diagnosis[dgn], y_train_diagnosis[dgn], gene_covariance[dgn]
-            run.name = f"genes_{run.config.diagnosis}_{run.config.loss_function}_{run.config.lr}"   
+            
+            run.name = f"genes_{run.config.diagnosis}_{run.config.loss_function}_{run.config.lr}"
+
             dm = ActualDataModule(images, genes, batch_size=run.config.batch_size)
             dm.prepare_data()
-            model = GeneEncoderDecoder(lr=run.config.lr, gene_covariance = genecov, loss_function = run.config.loss_function)
-            # Initialize checkpoint callback first
+
+            model = GeneEncoderDecoder(
+                lr=run.config.lr,
+                gene_covariance=genecov,
+                loss_function=run.config.loss_function
+            )
+
             checkpoint_callback = ModelCheckpoint(
                 monitor="val_loss",
                 mode="min",
@@ -270,44 +289,32 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
                 filename="best-{epoch:02d}-{val_loss:.2f}",
                 auto_insert_metric_name=False
             )
-            # Checkpoint validation logic
-            ckpt_path = None
-            if os.path.exists(checkpoint_callback.dirpath):
-                try:
-                    # Get best model path through official callback property
-                    best_path = checkpoint_callback.best_model_path
-                    # Validate path exists and has correct format
-                    if best_path and os.path.isfile(best_path) and best_path.endswith(".ckpt"):
-                        ckpt_path = best_path
-                        print(f"Resuming from validated checkpoint: {ckpt_path}")
-                    else:
-                        print("Invalid checkpoint path format, starting fresh")
-                except Exception as e:
-                    print(f"Checkpoint validation failed: {str(e)}")
-            # Replace existing early stopping with reset-capable version
-            early_stop_callback = ResetEarlyStopping(  # Use modified callback
-                        monitor="val_loss",
-                        patience=10,
-                        min_delta=0.001,
-                        mode="min",
-                        verbose=True
-                    )
+
+            early_stop_callback = ResetEarlyStopping(
+                monitor="val_loss",
+                patience=10,
+                min_delta=0.001,
+                mode="min",
+                verbose=True
+            )
+
             pltrainer = Trainer(
                 precision=run.config.precision,
                 max_epochs=run.config.max_epochs,
                 logger=WandbLogger(),
                 enable_progress_bar=True,
-                gradient_clip_val=0.5,  # Helps with FP16 stability
+                gradient_clip_val=0.5,
                 log_every_n_steps=1,
-                callbacks=[early_stop_callback, checkpoint_callback],  # add early stopping callback here
-                #profiler="simple",
-                #callbacks=[pl.callbacks.DeviceStatsMonitor()],  # New callback
+                callbacks=[early_stop_callback, checkpoint_callback],
+                accumulate_grad_batches=4  # Gradient accumulation for stability
             )
-            pltrainer.fit(model, datamodule=dm, ckpt_path=ckpt_path)
+
+            pltrainer.fit(model, datamodule=dm)
             pltrainer.test(model, datamodule=dm)
+
     return trainer
 
 trainer = bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance)
 sweep_id = wandb.sweep(sweep_config, project="gene-encoder-decoder")
-wandb.agent(sweep_id, trainer, count=3)
+wandb.agent(sweep_id, trainer)
 wandb.finish()
