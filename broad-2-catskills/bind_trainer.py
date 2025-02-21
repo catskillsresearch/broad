@@ -12,7 +12,7 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             dgn = run.config.diagnosis
             mask = diagnosis_mask[dgn]
             images, genes, genecov = X_train_diagnosis[dgn], y_train_diagnosis[dgn], gene_covariance
-            run.name = f"genes_{run.config.diagnosis}_{run.config.precision}"   
+            run.name = f"genes_{run.config.diagnosis}_{run.config.loss_function}"   
 
             from ActualDataModule import ActualDataModule
             dm = ActualDataModule(images, genes, batch_size=run.config.batch_size)
@@ -29,7 +29,7 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             early_stop_callback = EarlyStopping(
                 monitor="val_loss",      # metric to monitor
                 min_delta=0.001,         # minimum change to qualify as an improvement
-                patience=5,              # number of epochs with no improvement to wait before stopping
+                patience=10,             # number of epochs with no improvement to wait before stopping
                 verbose=True,            # log when early stopping is triggered
                 mode="min"               # we want the metric to decrease
             )
@@ -44,7 +44,7 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
                 #profiler="simple",
                 #callbacks=[pl.callbacks.DeviceStatsMonitor()],  # New callback
             )
-            pltrainer.fit(model, dm.train_dataloader(), dm.val_dataloader())
-            pltrainer.test(model, dm.test_dataloader())
+            pltrainer.fit(model, datamodule=dm)
+            pltrainer.test(model, datamodule=dm)
 
     return trainer
