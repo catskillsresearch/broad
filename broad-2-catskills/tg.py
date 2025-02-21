@@ -1,5 +1,5 @@
+import torch, wandb, os, glob
 import lightning.pytorch as pl
-import torch, wandb
 import torchvision.transforms.v2 as transforms  
 from hydra import hydra
 from lightning.pytorch import LightningModule
@@ -26,7 +26,7 @@ sweep_config = {
         # "mean_square_error", "average_euclidean_distance", "soft_spearman_proxy_loss",
         "batch_size": {"value": 36000},
         "max_epochs": {"value": 1000},
-        "lr": {"value": 1e-3},
+        "lr": {"values": [1e-2, 1e-3, 1e-4]},
         "float32_matmul_precision": {"value": "high"},
     }
 }
@@ -200,22 +200,17 @@ class GeneEncoderDecoder(LightningModule):
         }
         return [optimizer], [scheduler]
 
-checkpoint_callback = ModelCheckpoint(
-    monitor="val_loss",
-    mode="min",
-    save_top_k=1,
-    filename="best-{epoch:02d}-{val_loss:.2f}",
-    auto_insert_metric_name=False,
-    dirpath="checkpoints/"  # Explicit save directory
-)
-
-early_stop_callback = EarlyStopping(
-    monitor="val_loss",      # metric to monitor
-    min_delta=0.001,         # minimum change to qualify as an improvement
-    patience=10,             # number of epochs with no improvement to wait before stopping
-    verbose=True,            # log when early stopping is triggered
-    mode="min"               # we want the metric to decrease
-)
+class ResetEarlyStopping(EarlyStopping):
+    def on_load_checkpoint(self, trainer, pl_module, checkpoint) -> None:
+        super().on_load_checkpoint(trainer, pl_module, checkpoint)
+        
+        # Preserve best score but reset patience counters
+        self.wait_count = 0
+        self.stopped_epoch = 0
+        
+        # Initialize best_score if None (critical fix)
+        if self.best_score is None:
+            self.best_score = torch.tensor(torch.inf if self.mode == "min" else -torch.inf)
 
 def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance):
     def trainer():
@@ -226,10 +221,42 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             dgn = run.config.diagnosis
             mask = diagnosis_mask[dgn]
             images, genes, genecov = X_train_diagnosis[dgn], y_train_diagnosis[dgn], gene_covariance
-            run.name = f"genes_{run.config.diagnosis}_{run.config.loss_function}"   
+            run.name = f"genes_{run.config.diagnosis}_{run.config.loss_function}_{run.config.lr}"   
             dm = ActualDataModule(images, genes, batch_size=run.config.batch_size)
             dm.prepare_data()
             model = GeneEncoderDecoder(lr=run.config.lr, loss_function = run.config.loss_function)
+            # Initialize checkpoint callback first
+            checkpoint_callback = ModelCheckpoint(
+                monitor="val_loss",
+                mode="min",
+                save_top_k=1,
+                dirpath=f"checkpoints/{run.name}/",
+                filename="best-{epoch:02d}-{val_loss:.2f}",
+                auto_insert_metric_name=False
+            )
+            # Checkpoint validation logic
+            ckpt_path = None
+            if os.path.exists(checkpoint_callback.dirpath):
+                try:
+                    # Get best model path through official callback property
+                    best_path = checkpoint_callback.best_model_path
+                    
+                    # Validate path exists and has correct format
+                    if best_path and os.path.isfile(best_path) and best_path.endswith(".ckpt"):
+                        ckpt_path = best_path
+                        print(f"Resuming from validated checkpoint: {ckpt_path}")
+                    else:
+                        print("Invalid checkpoint path format, starting fresh")
+                except Exception as e:
+                    print(f"Checkpoint validation failed: {str(e)}")
+            # Replace existing early stopping with reset-capable version
+            early_stop_callback = ResetEarlyStopping(  # Use modified callback
+                        monitor="val_loss",
+                        patience=10,
+                        min_delta=0.001,
+                        mode="min",
+                        verbose=True
+                    )
             pltrainer = Trainer(
                 precision=run.config.precision,
                 max_epochs=run.config.max_epochs,
@@ -241,7 +268,7 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
                 #profiler="simple",
                 #callbacks=[pl.callbacks.DeviceStatsMonitor()],  # New callback
             )
-            pltrainer.fit(model, datamodule=dm)
+            pltrainer.fit(model, datamodule=dm, ckpt_path=ckpt_path)
             pltrainer.test(model, datamodule=dm)
     return trainer
 
