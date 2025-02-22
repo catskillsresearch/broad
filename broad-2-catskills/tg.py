@@ -13,7 +13,6 @@ import numpy as np
 from relabel import relabel
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import LambdaLR
-from torchmetrics.functional import pearson_corrcoef
 
 # Load configuration and data
 config = OmegaConf.load('resources/config.yaml')
@@ -49,21 +48,24 @@ sweep_config = {
         "diagnosis": {"values": diagnoses[0:1]},
         "precision": {"values": ["16-mixed"]},
         "cudnn_benchmark": {"values": [False]},
-        "loss_function": {"values": [
-            "hybrid_loss"  # New loss function option
-        ]},
+        "loss_function": {"values": ["mse_to_spearman_loss", "hybrid_loss"]},
         "batch_size": {"value": 36000},
         "max_epochs": {"value": 1000},
-        "lr": {"values": [1e-5, 5e-5]},  # Reduced from 1e-4
-        "gradient_clip_val": {"values": [0.2, 0.5]},
-        "transition_epochs": {"values": [20, 30]},
+        "lr": {"values": [1e-3, 1e-4, 1e-5]},  # Reduced from 1e-4
+        "gradient_clip_val": {"values": [2.0]},
+        "transition_epochs": {"values": [10]},
+        "train_split": {"value": 0.8},
+        "val_split": {"value": 0.1},
         "float32_matmul_precision": {"value": "high"},
     }
 }
 
 class ActualDataModule(pl.LightningDataModule):
-    def __init__(self, images, genes, batch_size=512):
+    def __init__(self, images, genes, batch_size=512, train_split = 0.8, val_split = 0.1):
         super().__init__()
+        self.train_split = train_split
+        self.val_split = val_split
+        self.test_split = 1.0 - (train_split + val_split)
         self.batch_size = batch_size
         self.images = torch.from_numpy(images).float()
         self.genes = torch.from_numpy(genes).float()
@@ -71,8 +73,8 @@ class ActualDataModule(pl.LightningDataModule):
 
     def setup(self, stage=None):
         full_dataset = TensorDataset(self.images, self.genes)
-        train_size = int(0.80 * len(self.images))
-        val_size = int(0.15 * len(self.images))
+        train_size = int(self.train_split * len(self.images))
+        val_size = int(self.val_split * len(self.images))
         test_size = len(self.images) - train_size - val_size
         self.train_ds, self.val_ds, self.test_ds = random_split(
             full_dataset, [train_size, val_size, test_size]
@@ -114,7 +116,7 @@ def smooth_transition(x, threshold, sharpness=20):
     return 1 / (1 + torch.exp(-sharpness * (x - threshold)))
 
 def mse_to_spearman_loss(y_hat, y, gene_covariance, mse_threshold=0.3):
-    mse = mean_square_error(y_hat, y)
+    mse = mean_square_error(y_hat, y, gene_covariance)
     spearman = soft_spearman_proxy_loss(y_hat, y, gene_covariance)
     weight = smooth_transition(mse, mse_threshold)
     return weight * mse + (1 - weight) * spearman
@@ -130,6 +132,38 @@ def covariance_aware_loss(y_hat, y, gene_covariance):  # Fixed parameter spellin
     residuals = y_hat - y
     quad_form = (residuals.unsqueeze(1) @ gene_covariance @ residuals.unsqueeze(2)).squeeze()
     return torch.mean(quad_form)
+
+def pearson_correlation(x: torch.Tensor, y: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+    """Compute Pearson correlation coefficient between two tensors.
+    
+    Args:
+        x: Input tensor
+        y: Input tensor
+        eps: Epsilon for numerical stability
+    
+    Returns:
+        Pearson correlation coefficient scalar tensor
+    """
+    # Flatten tensors to 1D
+    x_flat = x.view(-1)
+    y_flat = y.view(-1)
+    
+    # Mean center the data
+    x_centered = x_flat - torch.mean(x_flat)
+    y_centered = y_flat - torch.mean(y_flat)
+    
+    # Compute covariance
+    covariance = torch.sum(x_centered * y_centered)
+    
+    # Compute standard deviations with epsilon
+    x_std = torch.sqrt(torch.sum(x_centered ** 2) + eps)
+    y_std = torch.sqrt(torch.sum(y_centered ** 2) + eps)
+    
+    # Handle zero-division case
+    if x_std < eps or y_std < eps:
+        return torch.tensor(0.0, device=x.device)
+    
+    return covariance / (x_std * y_std)
     
 class HybridLoss(nn.Module):
     def __init__(self, transition_epochs=20):
@@ -141,6 +175,8 @@ class HybridLoss(nn.Module):
         self.register_buffer('current_epoch', torch.tensor(0, dtype=torch.int64))
 
     def forward(self, y_hat, y, gene_covariance):
+        if torch.isnan(y_hat).any() or torch.isinf(y_hat).any():
+            raise RuntimeError("NaN/Inf in predictions")       
         cov_loss = covariance_aware_loss(y_hat, y, gene_covariance)
         spear_loss = soft_spearman_proxy_loss(y_hat, y, gene_covariance)
         # Add numerical stability terms
@@ -159,11 +195,10 @@ class HybridLoss(nn.Module):
             cov_weight = torch.sigmoid(
                 10 * (rel_change - torch.tensor(0.05, device=rel_change.device))
             )
-        
-        # Normalization with tensor-safe operations
-        cov_scale = 1 / (self.cov_ema + 1e-8)
-        spear_scale = 1 / (spear_loss.detach().abs() + 1e-8)
-        
+
+        cov_scale = 1 / (self.cov_ema.clamp_min(1e-4) + 1e-8)
+        spear_scale = 1 / (spear_loss.detach().abs().clamp_min(1e-4) + 1e-8)
+                
         return cov_weight * cov_loss * cov_scale + (1 - cov_weight) * spear_loss * spear_scale
 
 class ResidualBlock(nn.Module):
@@ -241,14 +276,20 @@ class GeneEncoderDecoder(LightningModule):
         y_hat = self.decoder(self.encoder(x))
         val_loss = self.loss_fn(y_hat, y)
         spear_corr = soft_spearman_proxy(y_hat, y)
-        pearsonr = pearson_corrcoef(y_hat.flatten(), y.flatten())
         cosine_sim = nn.functional.cosine_similarity(y_hat, y).mean()
+
+        # Add variance stability check
+        y_hat_flat = y_hat.flatten()
+        y_flat = y.flatten()
+        pearsonr = pearson_correlation(y_hat_flat, y_flat)
+        # Now log all metrics together
         self.log_dict({
             "val_loss": val_loss,
             "val_spearman": spear_corr,
             "val_pearson": pearsonr,
             "val_cosine": cosine_sim
-            }, prog_bar=True)
+        }, prog_bar=True)
+
         return val_loss
         
     def test_step(self, batch, batch_idx):
@@ -269,13 +310,24 @@ class GeneEncoderDecoder(LightningModule):
         return test_loss
 
     def configure_optimizers(self):
-        optimizer = AdamW(self.parameters(), lr=1e-6)  # Initial low rate
-        scheduler = {
-            'scheduler': LambdaLR(optimizer, lr_lambda=lambda e: min((e+1)/5, 1)),
-            'interval': 'epoch',
-            'frequency': 1
+        optimizer = AdamW(self.parameters(), lr=self.lr)
+        
+        # Changed to torch.optim.lr_scheduler.LambdaLR
+        scheduler = torch.optim.lr_scheduler.LambdaLR(
+            optimizer, 
+            lr_lambda=lambda e: min((e+1)/5, 1)
+        )
+        
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {
+                "scheduler": scheduler,
+                "interval": "epoch",
+                "frequency": 1,
+                # Ensures scheduler steps AFTER optimizer
+                "monitor": "train_loss"  
+            }
         }
-        return [optimizer], [scheduler]
 
 
 class ResetEarlyStopping(EarlyStopping):
@@ -327,9 +379,9 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             mask = diagnosis_mask[dgn]
             images, genes, genecov = X_train_diagnosis[dgn], y_train_diagnosis[dgn], gene_covariance[dgn]
             
-            run.name = f"genes_{run.config.diagnosis}_{run.config.loss_function}_{run.config.lr}"
+            run.name = f"genes_{run.config.diagnosis}_loss_{run.config.loss_function}_lr_{run.config.lr}"
 
-            dm = ActualDataModule(images, genes, batch_size=run.config.batch_size)
+            dm = ActualDataModule(images, genes, batch_size=run.config.batch_size, train_split = run.config.train_split, val_split = run.config.val_split)
             dm.prepare_data()
 
             model = GeneEncoderDecoder(
@@ -357,8 +409,8 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
 
             pltrainer = Trainer(
                 precision=run.config.precision,
-                gradient_clip_val=1.0,
-                gradient_clip_algorithm="norm",
+                gradient_clip_val=0.5,
+                gradient_clip_algorithm="value",
                 max_epochs=run.config.max_epochs,
                 logger=WandbLogger(),
                 enable_progress_bar=True,
