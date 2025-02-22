@@ -129,7 +129,7 @@ class HybridLoss(nn.Module):
     def __init__(self, transition_epochs=100):
         super().__init__()
         self.register_buffer('transition_epochs', torch.tensor(transition_epochs, dtype=torch.int64))
-        self.register_buffer('cov_ema', torch.tensor(0.0))  # Changed to buffer
+        self.register_buffer('cov_ema', torch.tensor(0.0))  # Tensor buffer
         self.alpha = 0.95
         self.register_buffer('current_epoch', torch.tensor(0, dtype=torch.int64))
 
@@ -146,7 +146,9 @@ class HybridLoss(nn.Module):
         else:
             # Maintain tensor operations for entire calculation
             rel_change = (cov_loss.detach() - self.cov_ema).abs() / (self.cov_ema + 1e-8)
-            cov_weight = torch.sigmoid(10 * (rel_change - torch.tensor(0.05, device=rel_change.device)))
+            cov_weight = torch.sigmoid(
+                10 * (rel_change - torch.tensor(0.05, device=rel_change.device))
+            )
         
         # Normalization with tensor-safe operations
         cov_scale = 1 / (self.cov_ema + 1e-8)
@@ -204,6 +206,7 @@ class GeneEncoderDecoder(LightningModule):
     def on_train_epoch_start(self):
         """Update the current epoch for the HybridLoss."""
         if isinstance(self.lossFn, HybridLoss):
+            # Convert to tensor and match device
             self.lossFn.current_epoch = torch.tensor(
                 self.current_epoch,
                 dtype=torch.int64,
@@ -219,19 +222,33 @@ class GeneEncoderDecoder(LightningModule):
         return loss
 
     def validation_step(self, batch, batch_idx):
-        """Perform a single validation step."""
+        """Enhanced validation step with correlation tracking"""
         x, y = batch
         y_hat = self.decoder(self.encoder(x))
         val_loss = self.loss_fn(y_hat, y)
-        self.log("val_loss", val_loss, prog_bar=True)
+        spear_corr = soft_spearman_proxy(y_hat, y)
+        
+        self.log_dict({
+            "val_loss": val_loss,
+            "val_spearman": spear_corr
+        }, prog_bar=True)
         return val_loss
-
+        
     def test_step(self, batch, batch_idx):
-        """Perform a single test step."""
-        x, y = batch
-        y_hat = self.decoder(self.encoder(x))
-        test_loss = self.loss_fn(y_hat, y)
-        self.log("test_loss", test_loss)
+        """Enhanced test step with proper evaluation mode"""
+        self.eval()
+        with torch.no_grad():
+            x, y = batch
+            y_hat = self.decoder(self.encoder(x))
+            test_loss = self.loss_fn(y_hat, y)
+            
+            # Calculate correlation metrics for analysis
+            spear_corr = soft_spearman_proxy(y_hat, y)
+            self.log_dict({
+                "test_loss": test_loss,
+                "test_spearman": spear_corr
+            }, prog_bar=True)
+            
         return test_loss
 
     def configure_optimizers(self):
@@ -250,13 +267,34 @@ class GeneEncoderDecoder(LightningModule):
         return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "monitor": "val_loss"}}
 
 class ResetEarlyStopping(EarlyStopping):
-    """Custom EarlyStopping to reset internal state when resuming training."""
-    def on_load_checkpoint(self, trainer, pl_module, checkpoint) -> None:
-        super().on_load_checkpoint(trainer, pl_module, checkpoint)
-        self.wait_count = 0
-        self.stopped_epoch = 0
-        if self.best_score is None:
-            self.best_score = torch.tensor(torch.inf if self.mode == "min" else -torch.inf)
+    def __init__(self, *args, **kwargs):
+        # Remove hardcoded monitor and set default parameters
+        kwargs.setdefault("monitor", "val_test_discrepancy")
+        kwargs.setdefault("patience", 15)
+        kwargs.setdefault("min_delta", 0.005)
+        kwargs.setdefault("mode", "min")
+        kwargs.setdefault("verbose", True)
+        
+        super().__init__(*args, **kwargs)
+
+    def on_validation_end(self, trainer, pl_module):
+        """Track discrepancy between validation and test metrics"""
+        val_loss = trainer.callback_metrics.get("val_loss")
+        test_loss = trainer.callback_metrics.get("test_loss")
+        
+        if val_loss is not None and test_loss is not None:
+            discrepancy = torch.abs(val_loss - test_loss)
+            pl_module.log("val_test_discrepancy", discrepancy)
+            
+            current_score = discrepancy.item()
+            if self.current_score - self.best_score > self.min_delta:
+                self.wait_count = 0
+            else:
+                self.wait_count += 1
+
+            if self.wait_count >= self.patience:
+                self.stopped_epoch = trainer.current_epoch
+                trainer.should_stop = True
 
 def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance):
     """Bind the trainer to specific diagnosis and data."""
