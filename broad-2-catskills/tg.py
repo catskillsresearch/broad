@@ -48,10 +48,10 @@ sweep_config = {
         "diagnosis": {"values": diagnoses[0:1]},
         "precision": {"values": ["16-mixed"]},
         "cudnn_benchmark": {"values": [False]},
-        "loss_function": {"values": ["mse_to_spearman_loss", "hybrid_loss"]},
+        "loss_function": {"values": ["hybrid_loss"]},  # "mse_to_spearman_loss",
         "batch_size": {"value": 36000},
         "max_epochs": {"value": 1000},
-        "lr": {"values": [1e-3, 1e-4, 1e-5]},  # Reduced from 1e-4
+        "lr": {"values": [1e-4]},  # ,1e-3, 1e-4, 1e-5
         "gradient_clip_val": {"values": [2.0]},
         "transition_epochs": {"values": [10]},
         "train_split": {"value": 0.8},
@@ -169,33 +169,41 @@ class HybridLoss(nn.Module):
     def __init__(self, transition_epochs=20):
         super().__init__()
         self.alpha = 0.99
+        self.transition_epochs = transition_epochs  # Now stored as regular Python int
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.register_buffer('transition_epochs', torch.tensor(transition_epochs, dtype=torch.int64))
+        
+        # Only register necessary buffers
         self.register_buffer('cov_ema', torch.tensor(0.0, device=self.device))
-        self.register_buffer('current_epoch', torch.tensor(0, dtype=torch.int64))
+        
+        # Removed current_epoch buffer - will be set via Lightning
+        self.current_epoch = 0  # Tracked as Python integer
 
     def forward(self, y_hat, y, gene_covariance):
         if torch.isnan(y_hat).any() or torch.isinf(y_hat).any():
-            raise RuntimeError("NaN/Inf in predictions")       
+            raise RuntimeError("NaN/Inf in predictions")
+
         cov_loss = covariance_aware_loss(y_hat, y, gene_covariance)
         spear_loss = soft_spearman_proxy_loss(y_hat, y, gene_covariance)
-        # Add numerical stability terms
+        
+        # Numerical stability enhancements
         spear_loss = torch.clamp(spear_loss, min=1e-4, max=1.999)
-        cov_loss = cov_loss + 1e-4  # Prevent exact zero
-        
-        # Update EMA with tensor operations
+        cov_loss = cov_loss + 1e-4  # Prevent zero-division
+
+        # EMA update with gradient detachment
         self.cov_ema.data = self.alpha * self.cov_ema + (1 - self.alpha) * cov_loss.detach()
-        
+
+        # Phase determination using plain integers
         if self.current_epoch < self.transition_epochs:
-            phase_progress = self.current_epoch.float() / self.transition_epochs.float()
+            phase_progress = self.current_epoch / self.transition_epochs  # Python float division
             cov_weight = 1 - phase_progress
         else:
-            # Maintain tensor operations for entire calculation
+            # Maintain tensor ops for GPU acceleration
             rel_change = (cov_loss.detach() - self.cov_ema).abs() / (self.cov_ema + 1e-8)
             cov_weight = torch.sigmoid(
-                10 * (rel_change - torch.tensor(0.05, device=rel_change.device))
+                10 * (rel_change - 0.05)  # 0.05 as float instead of tensor
             )
 
+        # Scaling factors with stability
         cov_scale = 1 / (self.cov_ema.clamp_min(1e-4) + 1e-8)
         spear_scale = 1 / (spear_loss.detach().abs().clamp_min(1e-4) + 1e-8)
                 
@@ -255,13 +263,8 @@ class GeneEncoderDecoder(LightningModule):
     def on_train_epoch_start(self):
         """Update the current epoch for the HybridLoss."""
         if isinstance(self.lossFn, HybridLoss):
-            # Convert to tensor and match device
-            self.lossFn.current_epoch = torch.tensor(
-                self.current_epoch,
-                dtype=torch.int64,
-                device=self.lossFn.current_epoch.device
-            )
-
+            self.lossFn.current_epoch = self.current_epoch
+            
     def training_step(self, batch, batch_idx):
         """Perform a single training step."""
         x, y = batch
@@ -311,24 +314,7 @@ class GeneEncoderDecoder(LightningModule):
 
     def configure_optimizers(self):
         optimizer = AdamW(self.parameters(), lr=self.lr)
-        
-        # Changed to torch.optim.lr_scheduler.LambdaLR
-        scheduler = torch.optim.lr_scheduler.LambdaLR(
-            optimizer, 
-            lr_lambda=lambda e: min((e+1)/5, 1)
-        )
-        
-        return {
-            "optimizer": optimizer,
-            "lr_scheduler": {
-                "scheduler": scheduler,
-                "interval": "epoch",
-                "frequency": 1,
-                # Ensures scheduler steps AFTER optimizer
-                "monitor": "train_loss"  
-            }
-        }
-
+        return optimizer  # Return just the optimizer, no scheduler
 
 class ResetEarlyStopping(EarlyStopping):
     def __init__(self, *args, **kwargs):
@@ -415,10 +401,12 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
                 logger=WandbLogger(),
                 enable_progress_bar=True,
                 log_every_n_steps=1,
-                callbacks=[early_stop_callback, checkpoint_callback,         
-                           GradientNoiseCallback(),  # From previous suggestion
-                           LearningRateMonitor()],
-                # accumulate_grad_batches=4  # Gradient accumulation for stability
+                callbacks=[
+                    early_stop_callback, 
+                    checkpoint_callback,         
+                    GradientNoiseCallback(),
+                    LearningRateMonitor(logging_interval='step')
+                ]
             )
 
             pltrainer.fit(model, datamodule=dm)
