@@ -1,7 +1,7 @@
 import torch, wandb, os
 import lightning.pytorch as pl
 from lightning.pytorch import LightningModule, Trainer
-from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint
+from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint, Callback, LearningRateMonitor
 from lightning.pytorch.loggers import WandbLogger
 from omegaconf import OmegaConf
 from set_random_seeds import set_random_seeds
@@ -11,6 +11,9 @@ from read_assets_from_h5 import read_assets_from_h5
 from load_adata import load_adata
 import numpy as np
 from relabel import relabel
+from torch.optim import AdamW
+from torch.optim.lr_scheduler import LambdaLR
+from torchmetrics.functional import pearson_corrcoef
 
 # Load configuration and data
 config = OmegaConf.load('resources/config.yaml')
@@ -51,7 +54,9 @@ sweep_config = {
         ]},
         "batch_size": {"value": 36000},
         "max_epochs": {"value": 1000},
-        "lr": {"values": [1e-4]},
+        "lr": {"values": [1e-5, 5e-5]},  # Reduced from 1e-4
+        "gradient_clip_val": {"values": [0.2, 0.5]},
+        "transition_epochs": {"values": [20, 30]},
         "float32_matmul_precision": {"value": "high"},
     }
 }
@@ -100,7 +105,7 @@ def average_euclidean_distance(y_hat, y, gene_covariance):
     return torch.mean(torch.norm(y_hat - y, p=2, dim=1))
 
 def soft_spearman_proxy_loss(y_hat, y, gene_covariance):
-    return -soft_spearman_proxy(y_hat, y)
+    return 1-soft_spearman_proxy(y_hat, y)
 
 def mean_square_error(y_hat, y, gene_covariance):
     return nn.functional.mse_loss(y_hat, y)
@@ -120,22 +125,27 @@ def soft_spearman_proxy(y_hat, y):
     corr_per_feature = torch.sum(y_hat_std * y_std, dim=0) / (y_hat_std.shape[0] - 1)
     return corr_per_feature.mean()
 
-def covariance_aware_loss(y_hat, y, gene_covariance):
-    residuals = y_hat - y  # (batch_size, 460)
-    quad_form = torch.einsum('bi,ij,bj->b', residuals, gene_covariance, residuals)
+def covariance_aware_loss(y_hat, y, gene_covariance):  # Fixed parameter spelling
+    assert isinstance(gene_covariance, torch.Tensor), "Expected tensor for covariance matrix"
+    residuals = y_hat - y
+    quad_form = (residuals.unsqueeze(1) @ gene_covariance @ residuals.unsqueeze(2)).squeeze()
     return torch.mean(quad_form)
-
+    
 class HybridLoss(nn.Module):
-    def __init__(self, transition_epochs=100):
+    def __init__(self, transition_epochs=20):
         super().__init__()
+        self.alpha = 0.99
+        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.register_buffer('transition_epochs', torch.tensor(transition_epochs, dtype=torch.int64))
-        self.register_buffer('cov_ema', torch.tensor(0.0))  # Tensor buffer
-        self.alpha = 0.95
+        self.register_buffer('cov_ema', torch.tensor(0.0, device=self.device))
         self.register_buffer('current_epoch', torch.tensor(0, dtype=torch.int64))
 
     def forward(self, y_hat, y, gene_covariance):
         cov_loss = covariance_aware_loss(y_hat, y, gene_covariance)
-        spear_loss = -soft_spearman_proxy(y_hat, y)
+        spear_loss = soft_spearman_proxy_loss(y_hat, y, gene_covariance)
+        # Add numerical stability terms
+        spear_loss = torch.clamp(spear_loss, min=1e-4, max=1.999)
+        cov_loss = cov_loss + 1e-4  # Prevent exact zero
         
         # Update EMA with tensor operations
         self.cov_ema.data = self.alpha * self.cov_ema + (1 - self.alpha) * cov_loss.detach()
@@ -156,33 +166,37 @@ class HybridLoss(nn.Module):
         
         return cov_weight * cov_loss * cov_scale + (1 - cov_weight) * spear_loss * spear_scale
 
+class ResidualBlock(nn.Module):
+    def __init__(self, in_features):
+        super().__init__()
+        self.block = nn.Sequential(
+            nn.Linear(in_features, 1024),
+            nn.LayerNorm(1024),
+            nn.GELU(),
+            nn.Dropout(0.1)
+        )
+        self.shortcut = nn.Linear(in_features, 1024) if in_features != 1024 else nn.Identity()
+    
+    def forward(self, x):
+        return self.shortcut(x) + self.block(x)
+        
 class GeneEncoderDecoder(LightningModule):
     def __init__(self, lr=1e-3, loss_function="mean_square_error", 
                  gene_covariance=None):
         super().__init__()
         
-        # Encoder with increased capacity (1024 hidden units)
         self.encoder = nn.Sequential(
             nn.Flatten(),
-            nn.Linear(32*32*3, 1024),
-            nn.BatchNorm1d(1024),
-            nn.ReLU(),
-            nn.Dropout(0.2),
+            ResidualBlock(32*32*3),  # Now handles 3072 → 1024 properly
             nn.Linear(1024, 512),
-            nn.BatchNorm1d(512),
-            nn.ReLU(),
+            nn.LayerNorm(512),
+            nn.GELU(),
             nn.Dropout(0.1)
         )
-
-        # Decoder with increased capacity (1024 hidden units)
         self.decoder = nn.Sequential(
-            nn.Linear(512, 1024),
-            nn.BatchNorm1d(1024),
-            nn.ReLU(),
-            nn.Dropout(0.2),
+            ResidualBlock(512),       # 512 → 1024
             nn.Linear(1024, 460)
         )
-
         self.lr = lr
         self.gene_covariance = gene_covariance
        
@@ -193,7 +207,7 @@ class GeneEncoderDecoder(LightningModule):
         """Set the loss function dynamically based on the configuration."""
         self.loss_function = loss_function
         if loss_function == "hybrid_loss":
-            self.lossFn = HybridLoss(transition_epochs=100)  # Longer transition period
+            self.lossFn = HybridLoss(transition_epochs=10)  # Longer transition period
         else:
             self.lossFn = eval(loss_function)
 
@@ -227,11 +241,14 @@ class GeneEncoderDecoder(LightningModule):
         y_hat = self.decoder(self.encoder(x))
         val_loss = self.loss_fn(y_hat, y)
         spear_corr = soft_spearman_proxy(y_hat, y)
-        
+        pearsonr = pearson_corrcoef(y_hat.flatten(), y.flatten())
+        cosine_sim = nn.functional.cosine_similarity(y_hat, y).mean()
         self.log_dict({
             "val_loss": val_loss,
-            "val_spearman": spear_corr
-        }, prog_bar=True)
+            "val_spearman": spear_corr,
+            "val_pearson": pearsonr,
+            "val_cosine": cosine_sim
+            }, prog_bar=True)
         return val_loss
         
     def test_step(self, batch, batch_idx):
@@ -252,19 +269,14 @@ class GeneEncoderDecoder(LightningModule):
         return test_loss
 
     def configure_optimizers(self):
-        """Define optimizer and learning rate scheduler."""
-        optimizer = torch.optim.Adam(self.parameters(), lr=self.lr)
-        
-        # Optional: Add a learning rate scheduler
-        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
-            optimizer,
-            mode="min",
-            factor=0.5,
-            patience=5,
-            verbose=True
-        )
-        
-        return {"optimizer": optimizer, "lr_scheduler": {"scheduler": scheduler, "monitor": "val_loss"}}
+        optimizer = AdamW(self.parameters(), lr=1e-6)  # Initial low rate
+        scheduler = {
+            'scheduler': LambdaLR(optimizer, lr_lambda=lambda e: min((e+1)/5, 1)),
+            'interval': 'epoch',
+            'frequency': 1
+        }
+        return [optimizer], [scheduler]
+
 
 class ResetEarlyStopping(EarlyStopping):
     def __init__(self, *args, **kwargs):
@@ -295,6 +307,13 @@ class ResetEarlyStopping(EarlyStopping):
             if self.wait_count >= self.patience:
                 self.stopped_epoch = trainer.current_epoch
                 trainer.should_stop = True
+
+class GradientNoiseCallback(Callback):
+    def on_before_optimizer_step(self, trainer, pl_module, optimizer):
+        for param in pl_module.parameters():
+            if param.grad is not None:
+                noise = torch.randn_like(param.grad) * 0.01 * (1 - trainer.current_epoch/100)
+                param.grad += noise
 
 def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance):
     """Bind the trainer to specific diagnosis and data."""
@@ -338,13 +357,16 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
 
             pltrainer = Trainer(
                 precision=run.config.precision,
+                gradient_clip_val=1.0,
+                gradient_clip_algorithm="norm",
                 max_epochs=run.config.max_epochs,
                 logger=WandbLogger(),
                 enable_progress_bar=True,
-                gradient_clip_val=0.5,
                 log_every_n_steps=1,
-                callbacks=[early_stop_callback, checkpoint_callback],
-                accumulate_grad_batches=4  # Gradient accumulation for stability
+                callbacks=[early_stop_callback, checkpoint_callback,         
+                           GradientNoiseCallback(),  # From previous suggestion
+                           LearningRateMonitor()],
+                # accumulate_grad_batches=4  # Gradient accumulation for stability
             )
 
             pltrainer.fit(model, datamodule=dm)
