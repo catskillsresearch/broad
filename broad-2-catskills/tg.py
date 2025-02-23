@@ -40,26 +40,26 @@ sweep_config = {
     "parameters": {
         "diagnosis": {"values": diagnoses[0:1]},
         "precision": {"values": ["16-mixed"]}, # "32-true", 
-        "cudnn_benchmark": {"values": [False, True]},
+        "cudnn_benchmark": {"values": [False]}, # , True]},
         "loss_function": {"values": ["hybrid_loss"]},  # "mse_to_spearman_loss",
         "batch_size": {"values": [2000]}, # , 4000, 8000]},
         "max_epochs": {"value": 1000},
-        "lr": {"values": [5e-5, 1e-5, 5e-6]},
-        "gradient_clip_val": {"values": [0.5, 1.0, 2.0]},
-        "transition_epochs": {"values": [1, 3, 5]}, # , 10]},
+        "lr": {"values": [5e-5]}, # , 1e-5, 5e-6]},
+        "gradient_clip_val": {"values": [0.5]}, # , 1.0, 2.0]},
+        "transition_epochs": {"values": [5]}, # , 10]},
         "train_split": {"value": 0.8},
         "val_split": {"value": 0.1},
         "float32_matmul_precision": {"values": ["medium", "high"]},
-        "regularization_strength": {"values": [ 0.05, 0.1, 0.15]} # 0.02,
+        "regularization_strength": {"values": [ 0.15 ]} # , 0.2, 0.25, 0.3, 0.35]} # 0.02, 0.05, 0.1, 
     }
 }
 
-from soft_spearman_validation import soft_spearman_validation
-def soft_spearman_validation_loss(y_hat, y, regularization_strength):
-    return 1 - soft_spearman_validation(y_hat, y, regularization_strength)
+
 
 from torch import nn
 from covariance_aware_loss import covariance_aware_loss
+from mse_to_spearman_loss import mse_to_spearman_loss
+
 class HybridLoss(nn.Module):
     def __init__(self, transition_epochs=20, regularization_strength = 0.1):
         super().__init__()
@@ -79,7 +79,7 @@ class HybridLoss(nn.Module):
             raise RuntimeError("NaN/Inf in predictions")
 
         cov_loss = covariance_aware_loss(y_hat, y, gene_covariance)
-        spear_loss = soft_spearman_validation_loss(y_hat, y, self.regularization_strength)
+        spear_loss = mse_to_spearman_loss(y_hat, y, gene_covariance, 0.15, self.regularization_strength)
         
         # Numerical stability enhancements
         spear_loss = torch.clamp(spear_loss, min=1e-4, max=1.999)
@@ -120,7 +120,9 @@ class ResidualBlock(nn.Module):
         return self.shortcut(x) + self.block(x)
 
 from lightning.pytorch import LightningModule
+from soft_spearman_validation import soft_spearman_validation
 from hard_spearman_validation import hard_spearman_validation
+from mean_square_error import mean_square_error
 from torch.optim import AdamW
 class GeneEncoderDecoder(LightningModule):
     def __init__(self, lr=1e-3, 
@@ -184,12 +186,12 @@ class GeneEncoderDecoder(LightningModule):
         ###problemo 
         spear_corr = soft_spearman_validation(y_hat, y, regularization_strength = self.regularization_strength)
         spearman = hard_spearman_validation(y_hat, y)
-        # Now log all metrics together
+        mse = mean_square_error(y_hat, y, self.gene_covariance)
         self.log_dict({
             "val_soft_spearman": spear_corr,
             "train_loss": spearman,
-            "val_loss": -spearman
-        }, prog_bar=True)
+            "val_loss": -spearman,
+            "val_mse": mse}, prog_bar=True)
 
         return val_loss
         
