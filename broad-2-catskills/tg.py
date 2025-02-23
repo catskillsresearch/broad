@@ -1,28 +1,20 @@
-import torch, wandb, os
-import lightning.pytorch as pl
-from lightning.pytorch import LightningModule, Trainer
-from lightning.pytorch.callbacks import EarlyStopping, ModelCheckpoint, Callback, LearningRateMonitor
-from lightning.pytorch.loggers import WandbLogger
-from omegaconf import OmegaConf
-from set_random_seeds import set_random_seeds
-from torch import nn, optim
-from torch.utils.data import DataLoader, TensorDataset, random_split
-from read_assets_from_h5 import read_assets_from_h5
-from load_adata import load_adata
-import numpy as np
-from relabel import relabel
-from torch.optim import AdamW
-from torch.optim.lr_scheduler import LambdaLR
-
 # Load configuration and data
+from omegaconf import OmegaConf
 config = OmegaConf.load('resources/config.yaml')
 diagnoses = ['UC_I', 'UC_NI', 'DC']
 
+from read_assets_from_h5 import read_assets_from_h5
 assets, _ = read_assets_from_h5(config.all_h5_balanced_train_fn)
 X_train = assets['img']
+
+from load_adata import load_adata
 y_train = load_adata(config.all_h5ad_balanced_train_fn, normalize=config.normalize).values
 labels = assets['barcode'][:, 0]
+
+import numpy as np
 labels = np.vectorize(lambda x: x.decode('utf-8').split('_x')[0])(labels)
+
+from relabel import relabel
 labels = np.vectorize(relabel)(labels)
 diagnosis_mask = {label: labels == label for label in diagnoses}
 
@@ -33,6 +25,7 @@ assert not np.isinf(y_train).any(), "Inf values found in training labels"
 X_train_diagnosis = {diagnosis: X_train[mask] for diagnosis, mask in diagnosis_mask.items()}
 y_train_diagnosis = {diagnosis: y_train[mask] for diagnosis, mask in diagnosis_mask.items()}
 
+import torch
 gene_covariance = {}
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 for diagnosis, mask in diagnosis_mask.items():
@@ -49,7 +42,7 @@ sweep_config = {
         "precision": {"values": ["16-mixed"]},
         "cudnn_benchmark": {"values": [False]},
         "loss_function": {"values": ["hybrid_loss"]},  # "mse_to_spearman_loss",
-        "batch_size": {"value": 36000},
+        "batch_size": {"value": 8000},
         "max_epochs": {"value": 1000},
         "lr": {"values": [1e-4]},  # ,1e-3, 1e-4, 1e-5
         "gradient_clip_val": {"values": [2.0]},
@@ -57,119 +50,22 @@ sweep_config = {
         "train_split": {"value": 0.8},
         "val_split": {"value": 0.1},
         "float32_matmul_precision": {"value": "high"},
+        "regularization_strength": {"values": [0.05]} # , 0.1, 0.2, 0.3, 0.5, 0.7, 1.0]}
     }
 }
 
-class ActualDataModule(pl.LightningDataModule):
-    def __init__(self, images, genes, batch_size=512, train_split = 0.8, val_split = 0.1):
-        super().__init__()
-        self.train_split = train_split
-        self.val_split = val_split
-        self.test_split = 1.0 - (train_split + val_split)
-        self.batch_size = batch_size
-        self.images = torch.from_numpy(images).float()
-        self.genes = torch.from_numpy(genes).float()
-        self.setup()
+from soft_spearman_validation import soft_spearman_validation
+def soft_spearman_validation_loss(y_hat, y, regularization_strength):
+    return 1 - soft_spearman_validation(y_hat, y, regularization_strength)
 
-    def setup(self, stage=None):
-        full_dataset = TensorDataset(self.images, self.genes)
-        train_size = int(self.train_split * len(self.images))
-        val_size = int(self.val_split * len(self.images))
-        test_size = len(self.images) - train_size - val_size
-        self.train_ds, self.val_ds, self.test_ds = random_split(
-            full_dataset, [train_size, val_size, test_size]
-        )
-
-    def train_dataloader(self):
-        return DataLoader(
-            self.train_ds,
-            batch_size=self.batch_size,
-            shuffle=True,
-            num_workers=4
-        )
-
-    def val_dataloader(self):
-        return DataLoader(
-            self.val_ds,
-            batch_size=self.batch_size,
-            num_workers=4
-        )
-
-    def test_dataloader(self):
-        return DataLoader(
-            self.test_ds,
-            batch_size=self.batch_size,
-            num_workers=4
-        )
-
-
-def average_euclidean_distance(y_hat, y, gene_covariance):
-    return torch.mean(torch.norm(y_hat - y, p=2, dim=1))
-
-def soft_spearman_proxy_loss(y_hat, y, gene_covariance):
-    return 1-soft_spearman_proxy(y_hat, y)
-
-def mean_square_error(y_hat, y, gene_covariance):
-    return nn.functional.mse_loss(y_hat, y)
-
-def smooth_transition(x, threshold, sharpness=20):
-    return 1 / (1 + torch.exp(-sharpness * (x - threshold)))
-
-def mse_to_spearman_loss(y_hat, y, gene_covariance, mse_threshold=0.3):
-    mse = mean_square_error(y_hat, y, gene_covariance)
-    spearman = soft_spearman_proxy_loss(y_hat, y, gene_covariance)
-    weight = smooth_transition(mse, mse_threshold)
-    return weight * mse + (1 - weight) * spearman
-
-def soft_spearman_proxy(y_hat, y):
-    y_hat_std = (y_hat - y_hat.mean(dim=0, keepdim=True)) / (y_hat.std(dim=0, keepdim=True) + 1e-6)
-    y_std = (y - y.mean(dim=0, keepdim=True)) / (y.std(dim=0, keepdim=True) + 1e-6)
-    corr_per_feature = torch.sum(y_hat_std * y_std, dim=0) / (y_hat_std.shape[0] - 1)
-    return corr_per_feature.mean()
-
-def covariance_aware_loss(y_hat, y, gene_covariance):  # Fixed parameter spelling
-    assert isinstance(gene_covariance, torch.Tensor), "Expected tensor for covariance matrix"
-    residuals = y_hat - y
-    quad_form = (residuals.unsqueeze(1) @ gene_covariance @ residuals.unsqueeze(2)).squeeze()
-    return torch.mean(quad_form)
-
-def pearson_correlation(x: torch.Tensor, y: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
-    """Compute Pearson correlation coefficient between two tensors.
-    
-    Args:
-        x: Input tensor
-        y: Input tensor
-        eps: Epsilon for numerical stability
-    
-    Returns:
-        Pearson correlation coefficient scalar tensor
-    """
-    # Flatten tensors to 1D
-    x_flat = x.view(-1)
-    y_flat = y.view(-1)
-    
-    # Mean center the data
-    x_centered = x_flat - torch.mean(x_flat)
-    y_centered = y_flat - torch.mean(y_flat)
-    
-    # Compute covariance
-    covariance = torch.sum(x_centered * y_centered)
-    
-    # Compute standard deviations with epsilon
-    x_std = torch.sqrt(torch.sum(x_centered ** 2) + eps)
-    y_std = torch.sqrt(torch.sum(y_centered ** 2) + eps)
-    
-    # Handle zero-division case
-    if x_std < eps or y_std < eps:
-        return torch.tensor(0.0, device=x.device)
-    
-    return covariance / (x_std * y_std)
-    
+from torch import nn
+from covariance_aware_loss import covariance_aware_loss
 class HybridLoss(nn.Module):
-    def __init__(self, transition_epochs=20):
+    def __init__(self, transition_epochs=20, regularization_strength = 0.1):
         super().__init__()
         self.alpha = 0.99
         self.transition_epochs = transition_epochs  # Now stored as regular Python int
+        self.regularization_strength = regularization_strength
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         
         # Only register necessary buffers
@@ -183,7 +79,7 @@ class HybridLoss(nn.Module):
             raise RuntimeError("NaN/Inf in predictions")
 
         cov_loss = covariance_aware_loss(y_hat, y, gene_covariance)
-        spear_loss = soft_spearman_proxy_loss(y_hat, y, gene_covariance)
+        spear_loss = soft_spearman_validation_loss(y_hat, y, self.regularization_strength)
         
         # Numerical stability enhancements
         spear_loss = torch.clamp(spear_loss, min=1e-4, max=1.999)
@@ -222,10 +118,15 @@ class ResidualBlock(nn.Module):
     
     def forward(self, x):
         return self.shortcut(x) + self.block(x)
-        
+
+from lightning.pytorch import LightningModule
+from hard_spearman_validation import hard_spearman_validation
+from torch.optim import AdamW
 class GeneEncoderDecoder(LightningModule):
-    def __init__(self, lr=1e-3, loss_function="mean_square_error", 
-                 gene_covariance=None):
+    def __init__(self, lr=1e-3, 
+                 loss_function="mean_square_error", 
+                 gene_covariance=None, 
+                 regularization_strength = 0.1):
         super().__init__()
         
         self.encoder = nn.Sequential(
@@ -242,7 +143,8 @@ class GeneEncoderDecoder(LightningModule):
         )
         self.lr = lr
         self.gene_covariance = gene_covariance
-       
+        self.regularization_strength = regularization_strength
+
         # Set the loss function dynamically
         self.set_loss_function(loss_function)
 
@@ -250,14 +152,15 @@ class GeneEncoderDecoder(LightningModule):
         """Set the loss function dynamically based on the configuration."""
         self.loss_function = loss_function
         if loss_function == "hybrid_loss":
-            self.lossFn = HybridLoss(transition_epochs=10)  # Longer transition period
+            self.lossFn = HybridLoss(transition_epochs=10, 
+                                     regularization_strength = self.regularization_strength)
         else:
             self.lossFn = eval(loss_function)
 
     def loss_fn(self, y_hat, y):
         """Compute the loss using the selected loss function."""
         if isinstance(self.lossFn, HybridLoss):
-            return self.lossFn(y_hat, y, self.gene_covariance)
+            return self.lossFn.forward(y_hat, y, self.gene_covariance)
         return self.lossFn(y_hat, y, self.gene_covariance)
 
     def on_train_epoch_start(self):
@@ -278,19 +181,14 @@ class GeneEncoderDecoder(LightningModule):
         x, y = batch
         y_hat = self.decoder(self.encoder(x))
         val_loss = self.loss_fn(y_hat, y)
-        spear_corr = soft_spearman_proxy(y_hat, y)
-        cosine_sim = nn.functional.cosine_similarity(y_hat, y).mean()
-
-        # Add variance stability check
-        y_hat_flat = y_hat.flatten()
-        y_flat = y.flatten()
-        pearsonr = pearson_correlation(y_hat_flat, y_flat)
+        ###problemo 
+        spear_corr = soft_spearman_validation(y_hat, y, regularization_strength = self.regularization_strength)
+        spearman = hard_spearman_validation(y_hat, y)
         # Now log all metrics together
         self.log_dict({
             "val_loss": val_loss,
-            "val_spearman": spear_corr,
-            "val_pearson": pearsonr,
-            "val_cosine": cosine_sim
+            "val_soft_spearman": spear_corr,
+            "val_hard_spearman": spearman
         }, prog_bar=True)
 
         return val_loss
@@ -304,10 +202,12 @@ class GeneEncoderDecoder(LightningModule):
             test_loss = self.loss_fn(y_hat, y)
             
             # Calculate correlation metrics for analysis
-            spear_corr = soft_spearman_proxy(y_hat, y)
+            spear_corr = soft_spearman_validation(y_hat, y, regularization_strength = self.regularization_strength)
+            spearman = hard_spearman_validation(y_hat, y)
             self.log_dict({
                 "test_loss": test_loss,
-                "test_spearman": spear_corr
+                "test_soft_spearman": spear_corr,
+                "test_hard_spearman": spearman,
             }, prog_bar=True)
             
         return test_loss
@@ -316,42 +216,21 @@ class GeneEncoderDecoder(LightningModule):
         optimizer = AdamW(self.parameters(), lr=self.lr)
         return optimizer  # Return just the optimizer, no scheduler
 
-class ResetEarlyStopping(EarlyStopping):
-    def __init__(self, *args, **kwargs):
-        # Remove hardcoded monitor and set default parameters
-        kwargs.setdefault("monitor", "val_test_discrepancy")
-        kwargs.setdefault("patience", 15)
-        kwargs.setdefault("min_delta", 0.005)
-        kwargs.setdefault("mode", "min")
-        kwargs.setdefault("verbose", True)
-        
-        super().__init__(*args, **kwargs)
-
-    def on_validation_end(self, trainer, pl_module):
-        """Track discrepancy between validation and test metrics"""
-        val_loss = trainer.callback_metrics.get("val_loss")
-        test_loss = trainer.callback_metrics.get("test_loss")
-        
-        if val_loss is not None and test_loss is not None:
-            discrepancy = torch.abs(val_loss - test_loss)
-            pl_module.log("val_test_discrepancy", discrepancy)
-            
-            current_score = discrepancy.item()
-            if self.current_score - self.best_score > self.min_delta:
-                self.wait_count = 0
-            else:
-                self.wait_count += 1
-
-            if self.wait_count >= self.patience:
-                self.stopped_epoch = trainer.current_epoch
-                trainer.should_stop = True
-
+from lightning.pytorch.callbacks import Callback
 class GradientNoiseCallback(Callback):
     def on_before_optimizer_step(self, trainer, pl_module, optimizer):
         for param in pl_module.parameters():
             if param.grad is not None:
                 noise = torch.randn_like(param.grad) * 0.01 * (1 - trainer.current_epoch/100)
                 param.grad += noise
+
+import wandb
+from set_random_seeds import set_random_seeds
+from ActualDataModule import ActualDataModule
+from lightning.pytorch.callbacks import ModelCheckpoint, LearningRateMonitor
+from ResetEarlyStopping import ResetEarlyStopping
+from lightning.pytorch import Trainer
+from lightning.pytorch.loggers import WandbLogger
 
 def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance):
     """Bind the trainer to specific diagnosis and data."""
@@ -373,7 +252,8 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             model = GeneEncoderDecoder(
                 lr=run.config.lr,
                 gene_covariance=genecov,
-                loss_function=run.config.loss_function
+                loss_function=run.config.loss_function,
+                regularization_strength = run.config.regularization_strength
             )
 
             checkpoint_callback = ModelCheckpoint(

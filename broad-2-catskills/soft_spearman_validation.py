@@ -1,41 +1,34 @@
 import torch
 from soft_rank import soft_rank
 
-def soft_spearman_validation(y_pred, y_true, regularization_strength=0.45):
+def soft_spearman_validation(y_pred, y_true, regularization_strength):
     """
-    Optimized differentiable Spearman correlation with:
-    - Mixed precision support
-    - Fused tensor operations
-    - Memory-efficient computation
-    
-    Args:
-        y_pred: Predicted tensor of shape (B, N)
-        y_true: Ground truth tensor of shape (B, N)
-        regularization_strength: Ranking softness control
-    
-    Returns:
-        Batch-averaged Spearman correlation scalar
+    Calculate soft Spearman correlation with ultra memory efficient implementation.
     """
-    assert regularization_strength > 0, "regularization_strength = 0 for soft Spearman"
-
-    # Compute ranks with automatic mixed precision
+    # Get ranks using double-chunked implementation
     ranks_pred = soft_rank(y_pred, regularization_strength)
     ranks_true = soft_rank(y_true, regularization_strength)
     
-    # Fused mean-centering and standardization
-    mean_pred, mean_true = ranks_pred.mean(dim=1), ranks_true.mean(dim=1)
-    centered_pred = ranks_pred - mean_pred.unsqueeze(-1)
-    centered_true = ranks_true - mean_true.unsqueeze(-1)
+    # Calculate correlation in batch chunks to save memory
+    batch_size = y_pred.shape[0]
+    batch_chunk_size = 1000
+    total_correlation = 0
     
-    # Numerically stable covariance and std computation
-    cov = (centered_pred * centered_true).mean(dim=1)
-    std_pred = centered_pred.square().mean(dim=1).sqrt()
-    std_true = centered_true.square().mean(dim=1).sqrt()
+    for i in range(0, batch_size, batch_chunk_size):
+        chunk_end = min(i + batch_chunk_size, batch_size)
+        rp = ranks_pred[i:chunk_end]
+        rt = ranks_true[i:chunk_end]
+        
+        pred_mean = rp.mean(dim=-1, keepdim=True)
+        true_mean = rt.mean(dim=-1, keepdim=True)
+        
+        covariance = ((rp - pred_mean) * (rt - true_mean)).sum(dim=-1)
+        pred_std = torch.sqrt(((rp - pred_mean) ** 2).sum(dim=-1) + 1e-8)
+        true_std = torch.sqrt(((rt - true_mean) ** 2).sum(dim=-1) + 1e-8)
+        
+        total_correlation += (covariance / (pred_std * true_std)).sum()
     
-    # Clamp to prevent division by zero
-    spearman = cov / (std_pred * std_true + 1e-7)
-    
-    return spearman.mean()
+    return total_correlation / batch_size
 
 if __name__ == "__main__":
     import torch
