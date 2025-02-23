@@ -42,15 +42,15 @@ sweep_config = {
         "precision": {"values": ["16-mixed"]},
         "cudnn_benchmark": {"values": [False]},
         "loss_function": {"values": ["hybrid_loss"]},  # "mse_to_spearman_loss",
-        "batch_size": {"value": 8000},
+        "batch_size": {"values": [2000, 4000, 8000]},
         "max_epochs": {"value": 1000},
-        "lr": {"values": [1e-4]},  # ,1e-3, 1e-4, 1e-5
+        "lr": {"values": [1e-3, 1e-4, 1e-5]},
         "gradient_clip_val": {"values": [2.0]},
         "transition_epochs": {"values": [10]},
         "train_split": {"value": 0.8},
         "val_split": {"value": 0.1},
         "float32_matmul_precision": {"value": "high"},
-        "regularization_strength": {"values": [0.05]} # , 0.1, 0.2, 0.3, 0.5, 0.7, 1.0]}
+        "regularization_strength": {"values": [0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 1.0]}
     }
 }
 
