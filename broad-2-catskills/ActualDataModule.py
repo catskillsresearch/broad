@@ -2,6 +2,8 @@ import torch
 import lightning.pytorch as pl
 from torch.utils.data import DataLoader, TensorDataset, random_split
 
+num_workers = 16
+
 class ActualDataModule(pl.LightningDataModule):
     def __init__(self, images, genes, batch_size=512, train_split=0.8, val_split=0.1):
         super().__init__()
@@ -41,7 +43,7 @@ class ActualDataModule(pl.LightningDataModule):
             self.train_ds,
             batch_size=self.batch_size,
             shuffle=True,
-            num_workers=4,
+            num_workers=num_workers,
             collate_fn=self.collate_fn
         )
 
@@ -49,7 +51,7 @@ class ActualDataModule(pl.LightningDataModule):
         return DataLoader(
             self.val_ds,
             batch_size=self.batch_size,
-            num_workers=4,
+            num_workers=num_workers,
             collate_fn=self.collate_fn
         )
 
@@ -57,7 +59,7 @@ class ActualDataModule(pl.LightningDataModule):
         return DataLoader(
             self.test_ds,
             batch_size=self.batch_size,
-            num_workers=4,
+            num_workers=num_workers,
             collate_fn=self.collate_fn
         )
 
