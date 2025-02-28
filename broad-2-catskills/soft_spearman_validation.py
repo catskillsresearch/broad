@@ -11,7 +11,7 @@ def soft_spearman_validation(y_pred, y_true, regularization_strength):
     
     # Calculate correlation in batch chunks to save memory
     batch_size = y_pred.shape[0]
-    batch_chunk_size = 1000
+    batch_chunk_size = batch_size
     total_correlation = 0
     
     for i in range(0, batch_size, batch_chunk_size):
