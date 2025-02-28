@@ -39,11 +39,11 @@ sweep_config = {
     "metric": {"name": "train_loss", "goal": "minimize"},
     "parameters": {
         "diagnosis": {"values": diagnoses[0:1]},
-        "precision": {"values": ["16-mixed"]}, # "32-true", 
+        "precision": {"value":  "16-mixed"},
         "cudnn_benchmark": {"values": [False]}, # , True]},
         "batch_size": {"values": [32000]}, # , 4000, 8000]},
         "max_epochs": {"value": 1000},
-        "lr": {"values": [1e-6]},
+        "lr": {"values": [1e-7]},
         "gradient_clip_val": {"values": [0.5]}, # , 1.0, 2.0]},
         "train_split": {"value": 0.8},
         "val_split": {"value": 0.1},
@@ -214,8 +214,7 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             )
 
             # Check for an existing checkpoint in the directory for this run.
-            ckpt_dir = f"checkpoints/{run.name}/"
-            ckpt_pattern = os.path.join(ckpt_dir, "best-*.ckpt")
+            ckpt_pattern = f"checkpoints/genes_{run.config.diagnosis}*/best-*.ckpt"
             ckpt_files = glob.glob(ckpt_pattern)
             ckpt_path = max(ckpt_files, key=os.path.getctime) if ckpt_files else None
             if ckpt_path:
