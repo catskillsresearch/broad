@@ -33,7 +33,7 @@ for diagnosis, mask in diagnosis_mask.items():
     centered = genes_matrix - genes_matrix.mean(axis=0)
     genecov = (centered.T @ centered) / (genes_matrix.shape[0] - 1)
     gene_covariance[diagnosis] = torch.from_numpy(genecov).float().to(device)
-
+torch.set_float32_matmul_precision('high')
 sweep_config = {
     "method": "grid",
     "metric": {"name": "train_loss", "goal": "minimize"},
@@ -42,14 +42,13 @@ sweep_config = {
         "precision": {"values": ["16-mixed"]}, # "32-true", 
         "cudnn_benchmark": {"values": [False]}, # , True]},
         "batch_size": {"values": [32000]}, # , 4000, 8000]},
-        "max_epochs": {"value": 1},
-        "lr": {"values": [5e-5]}, # , 1e-5, 5e-6]},
+        "max_epochs": {"value": 20},
+        "lr": {"values": [1e-6]},
         "gradient_clip_val": {"values": [0.5]}, # , 1.0, 2.0]},
-        "transition_epochs": {"values": [5]}, # , 10]},
         "train_split": {"value": 0.8},
         "val_split": {"value": 0.1},
-        "float32_matmul_precision": {"values": ["medium"]},
-        "regularization_strength": {"values": [ 0.15 ]} # , 0.2, 0.25, 0.3, 0.35]} # 0.02, 0.05, 0.1, 
+        "float32_matmul_precision": {"values": ["high"]},
+        "regularization_strength": {"values": [ 0.15 ]} 
     }
 }
 
@@ -216,7 +215,7 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
 
             pltrainer = Trainer(
                 precision=run.config.precision,
-                gradient_clip_val=0.5,
+                gradient_clip_val=run.config.gradient_clip_val,
                 gradient_clip_algorithm="value",
                 max_epochs=run.config.max_epochs,
                 logger=WandbLogger(),

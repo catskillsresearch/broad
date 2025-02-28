@@ -102,11 +102,7 @@ class SoftRankAutograd(torch.autograd.Function):
         return grad_input, None
 
 def soft_rank(x, regularization_strength=0.45):
-    print("START soft_rank", x.shape, regularization_strength)
-    result = SoftRankAutograd.apply(x, regularization_strength)
-    print("FINISH soft_rank")
-    return result
-
+    return SoftRankAutograd.apply(x, regularization_strength)
 
 # Verification test
 if __name__ == "__main__":
