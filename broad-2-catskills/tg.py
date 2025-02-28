@@ -42,7 +42,7 @@ sweep_config = {
         "precision": {"values": ["16-mixed"]}, # "32-true", 
         "cudnn_benchmark": {"values": [False]}, # , True]},
         "batch_size": {"values": [32000]}, # , 4000, 8000]},
-        "max_epochs": {"value": 20},
+        "max_epochs": {"value": 1000},
         "lr": {"values": [1e-6]},
         "gradient_clip_val": {"values": [0.5]}, # , 1.0, 2.0]},
         "train_split": {"value": 0.8},
@@ -165,7 +165,7 @@ class GradientNoiseCallback(Callback):
                 noise = torch.randn_like(param.grad) * 0.01 * (1 - trainer.current_epoch/100)
                 param.grad += noise
 
-import wandb
+import wandb, os, glob
 from set_random_seeds import set_random_seeds
 from ActualDataModule import ActualDataModule
 from lightning.pytorch.callbacks import ModelCheckpoint, LearningRateMonitor
@@ -213,6 +213,16 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
                 verbose=True
             )
 
+            # Check for an existing checkpoint in the directory for this run.
+            ckpt_dir = f"checkpoints/{run.name}/"
+            ckpt_pattern = os.path.join(ckpt_dir, "best-*.ckpt")
+            ckpt_files = glob.glob(ckpt_pattern)
+            ckpt_path = max(ckpt_files, key=os.path.getctime) if ckpt_files else None
+            if ckpt_path:
+                print(f"Resuming training from checkpoint: {ckpt_path}")
+            else:
+                print("HAHAHA")
+
             pltrainer = Trainer(
                 precision=run.config.precision,
                 gradient_clip_val=run.config.gradient_clip_val,
@@ -229,8 +239,8 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
                 ]
             )
 
-            pltrainer.fit(model, datamodule=dm)
-            pltrainer.test(model, datamodule=dm)
+            pltrainer.fit(model, datamodule=dm, ckpt_path=ckpt_path)
+            pltrainer.test(model, datamodule=dm, ckpt_path=ckpt_path)
 
     return trainer
 
