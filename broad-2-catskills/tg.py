@@ -42,8 +42,8 @@ sweep_config = {
         "precision": {"value":  "16-mixed"},
         "cudnn_benchmark": {"values": [False]}, # , True]},
         "batch_size": {"values": [32000]}, # , 4000, 8000]},
-        "max_epochs": {"value": 1000},
-        "lr": {"values": [1e-7]},
+        "max_epochs": {"value": 10000},
+        "lr": {"values": [1e-5]},
         "gradient_clip_val": {"values": [0.5]}, # , 1.0, 2.0]},
         "train_split": {"value": 0.8},
         "val_split": {"value": 0.1},
@@ -71,7 +71,7 @@ class HybridLoss(nn.Module):
         self.mse = mean_square_error(y_hat, y, gene_covariance)
         self.spearman_loss = soft_spearman_validation_loss(y_hat, y, self.regularization_strength)
                 
-        return self.cov_loss + self.mse + self.spearman_loss
+        return self.cov_loss + self.mse + 10 * self.spearman_loss
 
 class ResidualBlock(nn.Module):
     def __init__(self, in_features):
@@ -158,13 +158,6 @@ class GeneEncoderDecoder(LightningModule):
         return optimizer  # Return just the optimizer, no scheduler
 
 from lightning.pytorch.callbacks import Callback
-class GradientNoiseCallback(Callback):
-    def on_before_optimizer_step(self, trainer, pl_module, optimizer):
-        for param in pl_module.parameters():
-            if param.grad is not None:
-                noise = torch.randn_like(param.grad) * 0.01 * (1 - trainer.current_epoch/100)
-                param.grad += noise
-
 import wandb, os, glob
 from set_random_seeds import set_random_seeds
 from ActualDataModule import ActualDataModule
@@ -233,7 +226,6 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
                 callbacks=[
                     early_stop_callback, 
                     checkpoint_callback,         
-                    GradientNoiseCallback(),
                     LearningRateMonitor(logging_interval='step')
                 ]
             )
