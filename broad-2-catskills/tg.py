@@ -30,9 +30,17 @@ gene_covariance = {}
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 for diagnosis, mask in diagnosis_mask.items():
     genes_matrix = y_train[mask]
+    
+    # Add gene variance filtering HERE
+    gene_variance = np.var(genes_matrix, axis=0)
+    valid_genes = gene_variance > 1e-4
+    genes_matrix = genes_matrix[:, valid_genes]  # Filter low-variance genes
+    
+    # Rest of original calculation
     centered = genes_matrix - genes_matrix.mean(axis=0)
     genecov = (centered.T @ centered) / (genes_matrix.shape[0] - 1)
     gene_covariance[diagnosis] = torch.from_numpy(genecov).float().to(device)
+
 torch.set_float32_matmul_precision('high')
 sweep_config = {
     "method": "grid",
@@ -42,7 +50,7 @@ sweep_config = {
         "precision": {"value":  "16-mixed"},
         "cudnn_benchmark": {"values": [False]}, # , True]},
         "batch_size": {"values": [32000]}, # , 4000, 8000]},
-        "max_epochs": {"value": 10000},
+        "max_epochs": {"value": 100000},
         "lr": {"values": [1e-5]},
         "gradient_clip_val": {"values": [0.5]}, # , 1.0, 2.0]},
         "train_split": {"value": 0.8},
@@ -55,7 +63,7 @@ sweep_config = {
 from torch import nn
 from covariance_aware_loss import covariance_aware_loss
 from mean_square_error import mean_square_error
-from soft_spearman_validation_loss import soft_spearman_validation_loss
+from differentiable_hard_spearman_validation import differentiable_hard_spearman_validation
 
 class HybridLoss(nn.Module):
     def __init__(self, regularization_strength = 0.1):
@@ -69,7 +77,7 @@ class HybridLoss(nn.Module):
 
         self.cov_loss = covariance_aware_loss(y_hat, y, gene_covariance)
         self.mse = mean_square_error(y_hat, y, gene_covariance)
-        self.spearman_loss = soft_spearman_validation_loss(y_hat, y, self.regularization_strength)
+        self.spearman_loss = -differentiable_hard_spearman_validation(y_hat, y)
                 
         return self.cov_loss + self.mse + 10 * self.spearman_loss
 
@@ -88,8 +96,6 @@ class ResidualBlock(nn.Module):
         return self.shortcut(x) + self.block(x)
 
 from lightning.pytorch import LightningModule
-from soft_spearman_validation import soft_spearman_validation
-from hard_spearman_validation import hard_spearman_validation
 from mean_square_error import mean_square_error
 from torch.optim import AdamW
 class GeneEncoderDecoder(LightningModule):
@@ -125,19 +131,29 @@ class GeneEncoderDecoder(LightningModule):
         loss = self.loss_fn(y_hat, y)
         return loss
 
+    # Add to GeneEncoderDecoder class
+    def training_step(self, batch, batch_idx):
+        x, y = batch
+        y_hat = self.decoder(self.encoder(x))
+        
+        # Gradient preconditioning
+        for param in self.parameters():
+            if param.grad is not None:
+                param.grad = torch.clamp(param.grad, -0.1, 0.1)  # Stabilize noisy gradients
+        
+        return self.loss_fn(y_hat, y)
+    
     def loss_step(self, batch, batch_idx, flavor):
         self.eval()
         with torch.no_grad():
             x, y = batch
             y_hat = self.decoder(self.encoder(x))
-            val_loss = self.loss_fn(y_hat, y)
-            soft_spear_corr = -self.lossFn.spearman_loss
-            hard_spear_corr = hard_spearman_validation(y_hat, y)
+            val_loss = self.loss_fn(y_hat, y)            
+            hard_spear_corr = -self.lossFn.spearman_loss
             mse = self.lossFn.mse
             cov_loss = self.lossFn.cov_loss
             self.log_dict({
-                f"{flavor}_soft_spearman": soft_spear_corr,
-                f"{flavor}_hard_spearman": hard_spear_corr,
+                f"{flavor}_spearman": hard_spear_corr,
                 f"{flavor}__mse": mse,
                 f"val_loss": val_loss}, prog_bar=True)
             if flavor == 'val':
