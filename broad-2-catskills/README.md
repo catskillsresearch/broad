@@ -1,12 +1,15 @@
 ## Catskills Broad 2 Model Summary
 
-* **Software Stack**: PyTorch, Lightning, Triton
+* **Software Stack**:
+    * PyTorch
+    * Lightning
+    * Triton
 * **Model Architecture**: 
   * CNN for image input
   * Optional embeddings for categorical inputs
     * Disease
     * Cell type
-    * Optional Regularization: Regularization techniques to align soft and hard Spearman ranks.
+  * Optional Regularization: Regularization techniques to align soft and hard Spearman ranks.
 * **Loss Function**: Weighted and transitioned sum
     * MSE loss: 0.15 or less
     * Spearman rank loss: 0.5 or greater
