@@ -2,69 +2,74 @@ import torch
 
 def differentiable_rank(tensor: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
     """Differentiable ranking with O(n log n) complexity per row"""
-    # Sort and get permutation indices
+    tensor = tensor.contiguous()
     sorted_vals, indices = torch.sort(tensor, dim=-1, stable=True)
     n = tensor.size(-1)
-    batch_shape = sorted_vals.shape[:-1]
     
-    # Compute group boundaries with relative tolerance
+    # Compute group boundaries
     diff = sorted_vals.diff(dim=-1, prepend=torch.full_like(sorted_vals[..., :1], -torch.inf))
     group_mask = (diff.abs() < eps * (1 + sorted_vals.abs().amax(dim=-1, keepdim=True)))
     
-    # Generate group IDs per row
+    # Generate group IDs
     group_starts = ~group_mask
-    group_id = torch.cumsum(group_starts, dim=-1) - 1  # 0-based
+    group_id = torch.cumsum(group_starts, dim=-1) - 1
     
-    # Compute group sizes using bincount with proper batch handling
-    group_sizes = torch.zeros_like(sorted_vals, dtype=torch.float64)
-    for i in range(sorted_vals.size(0)):
-        if group_id[i].numel() > 0:
-            counts = torch.bincount(group_id[i], minlength=group_id[i].max() + 1)
-            group_sizes[i] = counts[group_id[i]]
+    # Batched group size calculation
+    counts = torch.zeros(
+        (*group_id.shape[:-1], group_id.max()+1),
+        dtype=torch.float64,
+        device=tensor.device
+    ).scatter_add(
+        -1,
+        group_id,
+        torch.ones_like(group_id, dtype=torch.float64)
+    )
+    group_sizes = counts.gather(-1, group_id)
     
-    # Compute start positions directly from group IDs
+    # Compute start positions
     positions = torch.arange(1, n+1, dtype=torch.float64, device=tensor.device)
     positions = positions.expand_as(sorted_vals)
     
-    start_positions = torch.zeros_like(positions)
-    start_positions.scatter_reduce_(-1, group_id, positions, reduce='amin', include_self=False)
-    start_positions = start_positions.gather(-1, group_id)  # Direct gather without forward fill
+    # FIXED: Compute group start positions using separate tensor
+    group_start_positions = torch.full(
+        (*group_id.shape[:-1], group_id.max()+1),
+        torch.inf,
+        dtype=torch.float64,
+        device=tensor.device
+    )
+    group_start_positions.scatter_reduce_(
+        -1,
+        group_id,
+        positions,
+        'amin',
+        include_self=False
+    )
+    start_positions = group_start_positions.gather(-1, group_id)
     
     # Calculate average ranks
     avg_ranks = start_positions + (group_sizes - 1) * 0.5
-    
-    # Map back to original positions
-    inv_perm = indices.argsort(dim=-1)
-    return avg_ranks.gather(-1, inv_perm)
+    return avg_ranks.gather(-1, indices.argsort(dim=-1))
 
-def spearman_corr(
-    X: torch.Tensor,
-    Y: torch.Tensor,
-    eps: float = 1e-8
-) -> torch.Tensor:
-    """Differentiable row-wise Spearman correlation (O(n log n))"""
-    # Compute ranks with tie handling
-    X_ranks = differentiable_rank(X, eps)
-    Y_ranks = differentiable_rank(Y, eps)
+def spearman_corr(X: torch.Tensor, Y: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+    """Differentiable Spearman correlation with exact SciPy matching"""
+    # Compute ranks in float64 precision
+    X_ranks = differentiable_rank(X.to(torch.float64), eps)
+    Y_ranks = differentiable_rank(Y.to(torch.float64), eps)
     
-    # Center ranks using double precision
+    # Center ranks
     X_centered = X_ranks - X_ranks.mean(dim=-1, keepdim=True)
     Y_centered = Y_ranks - Y_ranks.mean(dim=-1, keepdim=True)
     
     # Compute covariance and variances
-    n = torch.tensor(X.size(-1), dtype=torch.float64, device=X.device)
+    n = X.size(-1)
     cov = (X_centered * Y_centered).sum(dim=-1) / (n - 1)
-    
-    # Handle constant rows using explicit zero assignment
     x_std = X_centered.std(dim=-1, unbiased=True)
     y_std = Y_centered.std(dim=-1, unbiased=True)
-    denom = x_std * y_std
     
-    return torch.where(
-        (x_std < eps) | (y_std < eps),
-        torch.zeros_like(cov),
-        cov / denom
-    ).float()
+    # Handle numerical stability with explicit checks
+    denom = x_std * y_std
+    valid = (x_std > eps) & (y_std > eps)
+    return torch.where(valid, cov / denom, torch.zeros_like(cov)).float()
 
 
 # --- Test Cases ---
