@@ -143,3 +143,86 @@ if __name__ == "__main__":
         compare_implementations(X_edge, Y_edge, temperature=1e-7)
 
     print("\n✅ All implementations match within specified tolerances!")
+
+    def test_vram_capacity():
+        import psutil
+        import time
+        torch.manual_seed(42)
+        
+        def estimate_max_batch_size(vector_size, dtype=torch.float32):
+            """Binary search for max batch size that fits in VRAM"""
+            device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+            min_batch, max_batch = 1, 100_000
+            safe_batch = 1
+            
+            while min_batch <= max_batch:
+                batch_size = (min_batch + max_batch) // 2
+                try:
+                    # Create test data with 2x overhead for computation
+                    X = torch.randn(batch_size, vector_size, dtype=dtype, device=device)
+                    Y = torch.randn(batch_size, vector_size, dtype=dtype, device=device)
+                    
+                    # Warmup and check
+                    _ = spearman_corr(X, Y)
+                    torch.cuda.empty_cache()
+                    safe_batch = batch_size
+                    min_batch = batch_size + 1
+                except RuntimeError as e:
+                    if 'CUDA out of memory' in str(e):
+                        max_batch = batch_size - 1
+                        torch.cuda.empty_cache()
+                    else:
+                        raise
+            return safe_batch
+    
+        # Test configurations
+        configs = [
+            {'size': 460, 'name': "Medium vectors"},
+            {'size': 2200, 'name': "Large vectors"}
+        ]
+        
+        for cfg in configs:
+            print(f"\n=== VRAM Capacity Test: {cfg['name']} (M={cfg['size']}) ===")
+            
+            # Estimate max batch size
+            max_batch = estimate_max_batch_size(cfg['size'])
+            print(f"Max batch size fitting in VRAM: {max_batch} rows")
+            
+            # Generate test data
+            X = torch.randn(max_batch, cfg['size'])
+            Y = torch.randn(max_batch, cfg['size'])
+            
+            # Benchmark and compare
+            start = time.time()
+            diff_corr = spearman_corr(X, Y)
+            torch_time = time.time() - start
+            
+            scipy_corr = []
+            start = time.time()
+            for i in range(len(X)):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    scipy_corr.append(spearmanr(X[i].numpy(), Y[i].numpy())[0])
+            scipy_time = time.time() - start
+            
+            # Validate numerical accuracy
+            scipy_corr = np.array(scipy_corr)
+            diff_np = diff_corr.numpy()
+            
+            # Filter valid correlations (non-constant rows)
+            mask = ~np.isnan(scipy_corr)
+            mae = np.abs(diff_np[mask] - scipy_corr[mask]).mean()
+            max_err = np.abs(diff_np[mask] - scipy_corr[mask]).max()
+            
+            print(f"Runtime - Torch: {torch_time:.2f}s, SciPy: {scipy_time:.2f}s")
+            print(f"Accuracy - MAE: {mae:.4f}, Max Error: {max_err:.4f}")
+            
+            # Verify all constant rows are zero
+            const_mask = (X.var(dim=1, unbiased=False) == 0) | (Y.var(dim=1, unbiased=False) == 0)
+            assert torch.allclose(diff_corr[const_mask], torch.zeros_like(diff_corr[const_mask]), atol=0.01), \
+                "Constant rows not handled properly"
+
+    # Add VRAM capacity tests
+    print("\n=== VRAM Capacity Tests ===")
+    test_vram_capacity()
+    
