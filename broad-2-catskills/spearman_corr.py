@@ -1,87 +1,84 @@
 import torch
+from torch.func import vmap
 
 class FastDiffRank(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, tau=1e-3):
-        # Save for backward
         ctx.save_for_backward(x)
         ctx.tau = tau
         
-        batch_size = x.size(0) if len(x.shape) > 1 else 1
-        seq_len = x.size(-1)
+        batch_size, seq_len = x.shape
+        device = x.device
         
-        # Reshape for operations
-        x_view = x.view(batch_size, seq_len)
-        ranks = torch.zeros_like(x_view)
+        # Sort values for all rows at once (already parallelized)
+        sorted_vals, sorted_indices = torch.sort(x, dim=1)
         
-        # Process each row independently - O(M log M)
+        # Find consecutive differences to identify ties
+        diffs = torch.cat([
+            torch.ones(batch_size, 1, device=device, dtype=torch.bool),
+            (sorted_vals[:, 1:] - sorted_vals[:, :-1]).abs() > 1e-8
+        ], dim=1)
+        
+        # Compute group IDs (each tie group gets same ID)
+        group_ids = torch.cumsum(diffs.int(), dim=1) - 1
+        
+        # Prepare rank positions
+        positions = torch.arange(1, seq_len+1, device=device).expand(batch_size, seq_len).float()
+        
+        # Initialize the result tensor
+        result_ranks = torch.zeros_like(x)
+        
+        # Process each row separately (still needed but minimizes operations in loop)
         for i in range(batch_size):
-            # Sort values (O(M log M))
-            values, indices = torch.sort(x_view[i])
+            # Get unique group IDs
+            unique_ids = torch.unique(group_ids[i])
             
-            # Create rank array
-            rank_array = torch.arange(1, seq_len + 1, dtype=x.dtype, device=x.device)
-            
-            # Handle ties by averaging ranks (O(M))
-            j = 0
-            while j < seq_len:
-                start_idx = j
-                curr_val = values[j]
+            # For each group, compute average rank
+            for gid in unique_ids:
+                mask = group_ids[i] == gid
+                avg_rank = positions[i][mask].float().mean()
                 
-                # Find all equal values
-                while j < seq_len and torch.abs(values[j] - curr_val) < 1e-8:
-                    j += 1
-                
-                # Calculate average rank for ties
-                if j > start_idx + 1:
-                    avg_rank = rank_array[start_idx:j].mean()
-                    rank_array[start_idx:j] = avg_rank
-            
-            # Map ranks back to original positions
-            ranks[i].scatter_(0, indices, rank_array)
+                # Map average ranks back to original positions
+                result_ranks[i][sorted_indices[i][mask]] = avg_rank
         
-        return ranks.view(x.shape)
-    
+        return result_ranks
+
     @staticmethod
     def backward(ctx, grad_output):
-        # For backward pass, use stochastic gradient approximation
         x, = ctx.saved_tensors
         tau = ctx.tau
         
-        batch_size = x.size(0) if len(x.shape) > 1 else 1
-        seq_len = x.size(-1)
-        
-        # Initialize gradient
+        batch_size, seq_len = x.shape
         grad_x = torch.zeros_like(x)
         
-        # Select sample rate based on sequence length
-        # For longer sequences, use lower sample rate
-        sample_rate = min(1.0, 10000 / (seq_len * seq_len))
-        sample_size = max(seq_len, int(seq_len * seq_len * sample_rate))
-        
-        for i in range(batch_size):
+        for b in range(batch_size):
             # Skip constant rows
-            if x[i].std() < 1e-7:
+            if x[b].std() < 1e-7:
                 continue
-                
-            # Sample random pairs for gradient approximation
-            idx1 = torch.randint(0, seq_len, (sample_size,), device=x.device)
-            idx2 = torch.randint(0, seq_len, (sample_size,), device=x.device)
             
-            # Compute soft comparison gradients for sampled pairs
-            diff = (x[i, idx1] - x[i, idx2]) / tau
-            sigmoid_grad = torch.sigmoid(diff) * (1 - torch.sigmoid(diff)) / tau
+            # Compute all pairwise differences
+            x_i = x[b].unsqueeze(1)  # [seq_len, 1]
+            x_j = x[b].unsqueeze(0)  # [1, seq_len]
+            diff = (x_j - x_i) / tau  # [seq_len, seq_len]
             
-            # Scale factor to account for sampling
-            scale = (seq_len * seq_len) / sample_size
+            # Compute sigmoid values and gradients
+            sigmoid = torch.sigmoid(diff)
+            grad_sigmoid = sigmoid * (1 - sigmoid) / tau  # [seq_len, seq_len]
             
-            # Update gradients
-            for j in range(sample_size):
-                if idx1[j] != idx2[j]:  # Skip self-comparison
-                    grad_x[i, idx1[j]] += sigmoid_grad[j] * grad_output[i, idx1[j]] * scale
-                    grad_x[i, idx2[j]] -= sigmoid_grad[j] * grad_output[i, idx1[j]] * scale
+            # Zero out diagonal (self-comparisons)
+            mask = 1 - torch.eye(seq_len, device=x.device)
+            grad_sigmoid = grad_sigmoid * mask
+            
+            # 1. Effect on own rank: -sum_j(σ'((x_j - x_i)/τ)) * grad_output[i]
+            own_effect = -torch.sum(grad_sigmoid, dim=1) * grad_output[b]
+            
+            # 2. Effect on other ranks: sum_i(σ'((x_j - x_i)/τ) * grad_output[i])
+            other_effect = torch.matmul(grad_sigmoid.t(), grad_output[b])
+            
+            grad_x[b] = own_effect + other_effect
         
         return grad_x, None
+
 
 def spearman_corr(X, Y, tau=1e-3, eps=1e-4):
     """
