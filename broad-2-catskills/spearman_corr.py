@@ -1,74 +1,122 @@
 import torch
 
-def soft_rank(tensor: torch.Tensor, tau: float = 1e-3) -> torch.Tensor:
-    """Soft differentiable ranking function that maintains gradient flow"""
-    # Get tensor dimensions
-    batch_size = tensor.size(0) if len(tensor.shape) > 1 else 1
-    seq_len = tensor.size(-1)
+class FastDiffRank(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, tau=1e-3):
+        # Save for backward
+        ctx.save_for_backward(x)
+        ctx.tau = tau
+        
+        batch_size = x.size(0) if len(x.shape) > 1 else 1
+        seq_len = x.size(-1)
+        
+        # Reshape for operations
+        x_view = x.view(batch_size, seq_len)
+        ranks = torch.zeros_like(x_view)
+        
+        # Process each row independently - O(M log M)
+        for i in range(batch_size):
+            # Sort values (O(M log M))
+            values, indices = torch.sort(x_view[i])
+            
+            # Create rank array
+            rank_array = torch.arange(1, seq_len + 1, dtype=x.dtype, device=x.device)
+            
+            # Handle ties by averaging ranks (O(M))
+            j = 0
+            while j < seq_len:
+                start_idx = j
+                curr_val = values[j]
+                
+                # Find all equal values
+                while j < seq_len and torch.abs(values[j] - curr_val) < 1e-8:
+                    j += 1
+                
+                # Calculate average rank for ties
+                if j > start_idx + 1:
+                    avg_rank = rank_array[start_idx:j].mean()
+                    rank_array[start_idx:j] = avg_rank
+            
+            # Map ranks back to original positions
+            ranks[i].scatter_(0, indices, rank_array)
+        
+        return ranks.view(x.shape)
     
-    # Reshape for cleaner operations
-    x = tensor.view(batch_size, seq_len)
-    
-    # Calculate all pairwise differences 
-    x_i = x.unsqueeze(2)  # [batch, seq_len, 1]
-    x_j = x.unsqueeze(1)  # [batch, 1, seq_len]
-    
-    # Compute soft comparison between all pairs
-    # As tau approaches 0, this approaches the indicator function
-    soft_comp = torch.sigmoid((x_i - x_j) / tau)
-    
-    # Sum over j to get the "soft rank" of each element
-    ranks = soft_comp.sum(dim=2)
-    
-    # Reshape back to original shape 
-    return ranks.view(tensor.shape)
+    @staticmethod
+    def backward(ctx, grad_output):
+        # For backward pass, use stochastic gradient approximation
+        x, = ctx.saved_tensors
+        tau = ctx.tau
+        
+        batch_size = x.size(0) if len(x.shape) > 1 else 1
+        seq_len = x.size(-1)
+        
+        # Initialize gradient
+        grad_x = torch.zeros_like(x)
+        
+        # Select sample rate based on sequence length
+        # For longer sequences, use lower sample rate
+        sample_rate = min(1.0, 10000 / (seq_len * seq_len))
+        sample_size = max(seq_len, int(seq_len * seq_len * sample_rate))
+        
+        for i in range(batch_size):
+            # Skip constant rows
+            if x[i].std() < 1e-7:
+                continue
+                
+            # Sample random pairs for gradient approximation
+            idx1 = torch.randint(0, seq_len, (sample_size,), device=x.device)
+            idx2 = torch.randint(0, seq_len, (sample_size,), device=x.device)
+            
+            # Compute soft comparison gradients for sampled pairs
+            diff = (x[i, idx1] - x[i, idx2]) / tau
+            sigmoid_grad = torch.sigmoid(diff) * (1 - torch.sigmoid(diff)) / tau
+            
+            # Scale factor to account for sampling
+            scale = (seq_len * seq_len) / sample_size
+            
+            # Update gradients
+            for j in range(sample_size):
+                if idx1[j] != idx2[j]:  # Skip self-comparison
+                    grad_x[i, idx1[j]] += sigmoid_grad[j] * grad_output[i, idx1[j]] * scale
+                    grad_x[i, idx2[j]] -= sigmoid_grad[j] * grad_output[i, idx1[j]] * scale
+        
+        return grad_x, None
 
-def spearman_corr(X: torch.Tensor, Y: torch.Tensor, tau: float = 1e-3, eps: float = 1e-4) -> torch.Tensor:
+def spearman_corr(X, Y, tau=1e-3, eps=1e-4):
     """
-    Stable differentiable Spearman correlation that handles constant rows
-    and prevents gradient explosion while maintaining differentiability.
+    Fast differentiable Spearman correlation with O(M log M) complexity
+    when the entire batch fits in GPU memory.
     
     Args:
         X: Input tensor of shape (batch_size, seq_len)
         Y: Input tensor of shape (batch_size, seq_len)
-        tau: Temperature parameter for soft ranking (smaller = more exact)
-        eps: Epsilon for numerical stability (larger than original)
-        
-    Returns:
-        Tensor of shape (batch_size,) containing row-wise Spearman correlations
+        tau: Temperature parameter for soft ranking
+        eps: Epsilon for numerical stability
     """
-    # Detect constant rows early
-    x_var_raw = X.var(dim=-1, unbiased=False)
-    y_var_raw = Y.var(dim=-1, unbiased=False)
-    const_mask = (x_var_raw < 1e-7) | (y_var_raw < 1e-7)
+    # Detect constant rows
+    x_var = X.var(dim=-1, unbiased=False)
+    y_var = Y.var(dim=-1, unbiased=False)
+    const_mask = (x_var < 1e-7) | (y_var < 1e-7)
     
-    # Compute soft ranks
-    X_ranks = soft_rank(X, tau)
-    Y_ranks = soft_rank(Y, tau)
+    # Compute ranks efficiently - O(M log M) per row
+    X_ranks = FastDiffRank.apply(X, tau)
+    Y_ranks = FastDiffRank.apply(Y, tau)
     
-    # Compute means
-    X_mean = X_ranks.mean(dim=-1, keepdim=True)
-    Y_mean = Y_ranks.mean(dim=-1, keepdim=True)
+    # Compute correlation - O(M) per row
+    X_centered = X_ranks - X_ranks.mean(dim=-1, keepdim=True)
+    Y_centered = Y_ranks - Y_ranks.mean(dim=-1, keepdim=True)
     
-    # Center
-    X_centered = X_ranks - X_mean
-    Y_centered = Y_ranks - Y_mean
-    
-    # Compute covariance
     cov = (X_centered * Y_centered).mean(dim=-1)
-    
-    # Compute variances with larger epsilon for stability
     x_var = (X_centered**2).mean(dim=-1) + eps
     y_var = (Y_centered**2).mean(dim=-1) + eps
     
-    # Compute correlation
     corr = cov / (torch.sqrt(x_var) * torch.sqrt(y_var))
     
-    # Set correlation to zero for constant rows
+    # Zero out constant rows
     corr = torch.where(const_mask, torch.zeros_like(corr), corr)
     
     return corr
-
 
 
 # --- Test Cases ---
