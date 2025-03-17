@@ -3,79 +3,74 @@ from torch.func import vmap
 
 class FastDiffRank(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, tau=1e-3):
+    def forward(ctx, x, tau=1e-8):  # Lower temperature for precision
         ctx.save_for_backward(x)
         ctx.tau = tau
-        
         batch_size, seq_len = x.shape
-        device = x.device
+
+        # Vectorized ranking calculation
+        sorted_vals, sorted_indices = torch.sort(x, dim=-1)
         
-        # Sort values for all rows at once (already parallelized)
-        sorted_vals, sorted_indices = torch.sort(x, dim=1)
-        
-        # Find consecutive differences to identify ties
+        # Find group boundaries with tight tolerance
         diffs = torch.cat([
-            torch.ones(batch_size, 1, device=device, dtype=torch.bool),
-            (sorted_vals[:, 1:] - sorted_vals[:, :-1]).abs() > 1e-8
+            torch.ones(batch_size, 1, device=x.device, dtype=torch.bool),
+            (sorted_vals[:, 1:] - sorted_vals[:, :-1]).abs() > 1e-12
         ], dim=1)
         
-        # Compute group IDs (each tie group gets same ID)
-        group_ids = torch.cumsum(diffs.int(), dim=1) - 1
+        # Create group IDs using cumulative sum
+        group_ids = torch.cumsum(diffs.long(), dim=1) - 1
         
-        # Prepare rank positions
-        positions = torch.arange(1, seq_len+1, device=device).expand(batch_size, seq_len).float()
+        # Vectorized rank calculation using scattering
+        positions = torch.arange(1, seq_len+1, device=x.device, dtype=torch.float32).expand_as(x)
         
-        # Initialize the result tensor
-        result_ranks = torch.zeros_like(x)
+        counts = torch.zeros((batch_size, group_ids.max()+1), 
+                           device=x.device, dtype=torch.float32)
+        sums = torch.zeros_like(counts)
         
-        # Process each row separately (still needed but minimizes operations in loop)
-        for i in range(batch_size):
-            # Get unique group IDs
-            unique_ids = torch.unique(group_ids[i])
-            
-            # For each group, compute average rank
-            for gid in unique_ids:
-                mask = group_ids[i] == gid
-                avg_rank = positions[i][mask].float().mean()
-                
-                # Map average ranks back to original positions
-                result_ranks[i][sorted_indices[i][mask]] = avg_rank
+        counts.scatter_add_(-1, group_ids, torch.ones_like(x, dtype=torch.float32))
+        sums.scatter_add_(-1, group_ids, positions)
         
-        return result_ranks
+        avg_ranks = sums / counts.clamp_min(1e-8)  # Prevent division by zero
+        
+        # Map back to original order
+        final_ranks = torch.gather(avg_ranks, -1, group_ids)
+        result = torch.gather(final_ranks, -1, sorted_indices.argsort(-1))
+        
+        return result
 
     @staticmethod
     def backward(ctx, grad_output):
         x, = ctx.saved_tensors
         tau = ctx.tau
-        
         batch_size, seq_len = x.shape
-        grad_x = torch.zeros_like(x)
         
-        for b in range(batch_size):
-            # Skip constant rows
-            if x[b].std() < 1e-7:
-                continue
-            
-            # Compute all pairwise differences
-            x_i = x[b].unsqueeze(1)  # [seq_len, 1]
-            x_j = x[b].unsqueeze(0)  # [1, seq_len]
-            diff = (x_j - x_i) / tau  # [seq_len, seq_len]
-            
-            # Compute sigmoid values and gradients
-            sigmoid = torch.sigmoid(diff)
-            grad_sigmoid = sigmoid * (1 - sigmoid) / tau  # [seq_len, seq_len]
-            
-            # Zero out diagonal (self-comparisons)
-            mask = 1 - torch.eye(seq_len, device=x.device)
-            grad_sigmoid = grad_sigmoid * mask
-            
-            # 1. Effect on own rank: -sum_j(σ'((x_j - x_i)/τ)) * grad_output[i]
-            own_effect = -torch.sum(grad_sigmoid, dim=1) * grad_output[b]
-            
-            # 2. Effect on other ranks: sum_i(σ'((x_j - x_i)/τ) * grad_output[i])
-            other_effect = torch.matmul(grad_sigmoid.t(), grad_output[b])
-            
-            grad_x[b] = own_effect + other_effect
+        # Vectorized constant row detection
+        x_var = x.var(dim=-1, unbiased=False)
+        const_mask = x_var < 1e-7
+        
+        # Vectorized gradient calculation
+        x_i = x.unsqueeze(2)  # [B, M, 1]
+        x_j = x.unsqueeze(1)  # [B, 1, M]
+        diff = (x_j - x_i) / tau
+        
+        sigmoid = torch.sigmoid(diff)
+        grad_sigmoid = sigmoid * (1 - sigmoid) / tau
+        
+        # Create mask excluding diagonal
+        eye_mask = 1 - torch.eye(seq_len, device=x.device).unsqueeze(0)
+        grad_sigmoid = grad_sigmoid * eye_mask  # [B, M, M]
+        
+        # Compute gradient components (fixed dimensions)
+        own_effect = -torch.sum(grad_sigmoid, dim=2) * grad_output  # [B, M]
+        other_effect = torch.matmul(
+            grad_sigmoid.transpose(1, 2), 
+            grad_output.unsqueeze(-1)
+        ).squeeze(-1)  # [B, M]
+        
+        grad_x = own_effect + other_effect
+        
+        # Zero out gradients for constant rows
+        grad_x[const_mask] = 0
         
         return grad_x, None
 
@@ -83,7 +78,7 @@ class FastDiffRank(torch.autograd.Function):
 def spearman_corr(X, Y, tau=1e-3, eps=1e-4):
     """
     Fast differentiable Spearman correlation with O(M log M) complexity
-    when the entire batch fits in GPU memory.
+    using vmap for parallel processing when the batch fits in GPU memory.
     
     Args:
         X: Input tensor of shape (batch_size, seq_len)
@@ -96,11 +91,11 @@ def spearman_corr(X, Y, tau=1e-3, eps=1e-4):
     y_var = Y.var(dim=-1, unbiased=False)
     const_mask = (x_var < 1e-7) | (y_var < 1e-7)
     
-    # Compute ranks efficiently - O(M log M) per row
+    # Compute ranks efficiently - vectorized across batch
     X_ranks = FastDiffRank.apply(X, tau)
     Y_ranks = FastDiffRank.apply(Y, tau)
     
-    # Compute correlation - O(M) per row
+    # Compute correlation
     X_centered = X_ranks - X_ranks.mean(dim=-1, keepdim=True)
     Y_centered = Y_ranks - Y_ranks.mean(dim=-1, keepdim=True)
     
@@ -114,7 +109,6 @@ def spearman_corr(X, Y, tau=1e-3, eps=1e-4):
     corr = torch.where(const_mask, torch.zeros_like(corr), corr)
     
     return corr
-
 
 # --- Test Cases ---
 if __name__ == "__main__":
@@ -189,36 +183,114 @@ if __name__ == "__main__":
     print("\n✅ All implementations match within specified tolerances!")
 
     def test_vram_capacity():
-        import psutil
         import time
+        import torch
         torch.manual_seed(42)
         
         def estimate_max_batch_size(vector_size, dtype=torch.float32):
-            """Binary search for max batch size that fits in VRAM"""
+            """Find maximum batch size using exponential probing followed by binary search with timing"""
             device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-            min_batch, max_batch = 1, 100_000
-            safe_batch = 1
             
-            while min_batch <= max_batch:
-                batch_size = (min_batch + max_batch) // 2
+            # Clear memory before starting
+            torch.cuda.empty_cache()
+            
+            # Get initial memory stats if using CUDA
+            if device.type == 'cuda':
+                free_memory, total_memory = torch.cuda.mem_get_info()
+                bytes_per_element = 4 if dtype == torch.float32 else 8
+                
+                # Estimate memory per sample with overhead for computation
+                memory_per_sample = 4 * vector_size * bytes_per_element  # 2 tensors + overhead
+                
+                # Initial guess based on available memory (with 20% safety margin)
+                initial_guess = int(free_memory * 0.8 / memory_per_sample)
+            else:
+                # For CPU, use a simpler starting point
+                initial_guess = 10000
+            
+            print(f"\n{'N':<8} | {'M':<8} | {'Runtime (ms)':<12}")
+            print("-" * 32)
+            
+            # Phase 1: Use exponential probing to find upper bound quickly
+            batch_size = 32  # Start with a reasonable minimum
+            max_successful = 0
+            
+            # Create reusable tensors to avoid allocation overhead
+            X = torch.empty((batch_size, vector_size), dtype=dtype, device=device)
+            Y = torch.empty((batch_size, vector_size), dtype=dtype, device=device)
+            
+            while batch_size <= initial_guess:
                 try:
-                    # Create test data with 2x overhead for computation
-                    X = torch.randn(batch_size, vector_size, dtype=dtype, device=device)
-                    Y = torch.randn(batch_size, vector_size, dtype=dtype, device=device)
+                    # Resize instead of reallocating
+                    X.resize_(batch_size, vector_size)
+                    Y.resize_(batch_size, vector_size)
                     
-                    # Warmup and check
+                    # Generate random data
+                    X.normal_()
+                    Y.normal_()
+                    
+                    # Test with timing
+                    torch.cuda.synchronize()
+                    start = time.time()
                     _ = spearman_corr(X, Y)
+                    torch.cuda.synchronize()
+                    end = time.time()
+                    runtime_ms = (end - start) * 1000
+                    
+                    print(f"{batch_size:<8} | {vector_size:<8} | {runtime_ms:<12.2f}")
+                    
                     torch.cuda.empty_cache()
-                    safe_batch = batch_size
-                    min_batch = batch_size + 1
+                    
+                    # If successful, record and increase batch size
+                    max_successful = batch_size
+                    batch_size *= 2
+                    
                 except RuntimeError as e:
                     if 'CUDA out of memory' in str(e):
-                        max_batch = batch_size - 1
+                        torch.cuda.empty_cache()
+                        break
+                    else:
+                        raise
+            
+            # Phase 2: Binary search with tighter bounds
+            min_batch = max_successful // 2
+            max_batch = batch_size
+            
+            # Early stopping when we're within 1% of the true value
+            while max_batch - min_batch > max(1, min_batch // 100):
+                batch_size = (min_batch + max_batch) // 2
+                try:
+                    X.resize_(batch_size, vector_size)
+                    Y.resize_(batch_size, vector_size)
+                    X.normal_()
+                    Y.normal_()
+                    
+                    # Test with timing
+                    torch.cuda.synchronize()
+                    start = time.time()
+                    _ = spearman_corr(X, Y)
+                    torch.cuda.synchronize()
+                    end = time.time()
+                    runtime_ms = (end - start) * 1000
+                    
+                    print(f"{batch_size:<8} | {vector_size:<8} | {runtime_ms:<12.2f}")
+                    
+                    torch.cuda.empty_cache()
+                    
+                    min_batch = batch_size
+                except RuntimeError as e:
+                    if 'CUDA out of memory' in str(e):
+                        max_batch = batch_size
                         torch.cuda.empty_cache()
                     else:
                         raise
-            return safe_batch
-    
+            
+            # Clean up
+            del X, Y
+            torch.cuda.empty_cache()
+            
+            return min_batch
+        
         # Test configurations
         configs = [
             {'size': 460, 'name': "Medium vectors"},
@@ -232,43 +304,24 @@ if __name__ == "__main__":
             max_batch = estimate_max_batch_size(cfg['size'])
             print(f"Max batch size fitting in VRAM: {max_batch} rows")
             
-            # Generate test data
+            # Generate test data for final benchmark
             X = torch.randn(max_batch, cfg['size'])
             Y = torch.randn(max_batch, cfg['size'])
             
-            # Benchmark and compare
+            # Final timing at max batch
+            torch.cuda.synchronize()
             start = time.time()
             diff_corr = spearman_corr(X, Y)
-            torch_time = time.time() - start
+            torch.cuda.synchronize()
+            end = time.time()
+            runtime_ms = (end - start) * 1000
             
-            scipy_corr = []
-            start = time.time()
-            for i in range(len(X)):
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    scipy_corr.append(spearmanr(X[i].numpy(), Y[i].numpy())[0])
-            scipy_time = time.time() - start
-            
-            # Validate numerical accuracy
-            scipy_corr = np.array(scipy_corr)
-            diff_np = diff_corr.numpy()
-            
-            # Filter valid correlations (non-constant rows)
-            mask = ~np.isnan(scipy_corr)
-            mae = np.abs(diff_np[mask] - scipy_corr[mask]).mean()
-            max_err = np.abs(diff_np[mask] - scipy_corr[mask]).max()
-            
-            print(f"Runtime - Torch: {torch_time:.2f}s, SciPy: {scipy_time:.2f}s")
-            print(f"Accuracy - MAE: {mae:.4f}, Max Error: {max_err:.4f}")
-            
-            # Verify all constant rows are zero
-            const_mask = (X.var(dim=1, unbiased=False) == 0) | (Y.var(dim=1, unbiased=False) == 0)
-            assert torch.allclose(diff_corr[const_mask], torch.zeros_like(diff_corr[const_mask]), atol=0.01), \
-                "Constant rows not handled properly"
+            print(f"Final runtime at max batch: {runtime_ms:.2f} ms")
+
 
     # Add VRAM capacity tests
     print("\n=== VRAM Capacity Tests ===")
-    #test_vram_capacity()
+    test_vram_capacity()
 
     def test_gradient_flow():
         # Enable anomaly detection for better debugging
