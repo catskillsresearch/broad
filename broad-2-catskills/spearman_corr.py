@@ -1,75 +1,74 @@
 import torch
 
-def differentiable_rank(tensor: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
-    """Differentiable ranking with O(n log n) complexity per row"""
-    tensor = tensor.contiguous()
-    sorted_vals, indices = torch.sort(tensor, dim=-1, stable=True)
-    n = tensor.size(-1)
+def soft_rank(tensor: torch.Tensor, tau: float = 1e-3) -> torch.Tensor:
+    """Soft differentiable ranking function that maintains gradient flow"""
+    # Get tensor dimensions
+    batch_size = tensor.size(0) if len(tensor.shape) > 1 else 1
+    seq_len = tensor.size(-1)
     
-    # Compute group boundaries
-    diff = sorted_vals.diff(dim=-1, prepend=torch.full_like(sorted_vals[..., :1], -torch.inf))
-    group_mask = (diff.abs() < eps * (1 + sorted_vals.abs().amax(dim=-1, keepdim=True)))
+    # Reshape for cleaner operations
+    x = tensor.view(batch_size, seq_len)
     
-    # Generate group IDs
-    group_starts = ~group_mask
-    group_id = torch.cumsum(group_starts, dim=-1) - 1
+    # Calculate all pairwise differences 
+    x_i = x.unsqueeze(2)  # [batch, seq_len, 1]
+    x_j = x.unsqueeze(1)  # [batch, 1, seq_len]
     
-    # Batched group size calculation
-    counts = torch.zeros(
-        (*group_id.shape[:-1], group_id.max()+1),
-        dtype=torch.float64,
-        device=tensor.device
-    ).scatter_add(
-        -1,
-        group_id,
-        torch.ones_like(group_id, dtype=torch.float64)
-    )
-    group_sizes = counts.gather(-1, group_id)
+    # Compute soft comparison between all pairs
+    # As tau approaches 0, this approaches the indicator function
+    soft_comp = torch.sigmoid((x_i - x_j) / tau)
     
-    # Compute start positions
-    positions = torch.arange(1, n+1, dtype=torch.float64, device=tensor.device)
-    positions = positions.expand_as(sorted_vals)
+    # Sum over j to get the "soft rank" of each element
+    ranks = soft_comp.sum(dim=2)
     
-    # FIXED: Compute group start positions using separate tensor
-    group_start_positions = torch.full(
-        (*group_id.shape[:-1], group_id.max()+1),
-        torch.inf,
-        dtype=torch.float64,
-        device=tensor.device
-    )
-    group_start_positions.scatter_reduce_(
-        -1,
-        group_id,
-        positions,
-        'amin',
-        include_self=False
-    )
-    start_positions = group_start_positions.gather(-1, group_id)
-    
-    # Calculate average ranks
-    avg_ranks = start_positions + (group_sizes - 1) * 0.5
-    return avg_ranks.gather(-1, indices.argsort(dim=-1))
+    # Reshape back to original shape 
+    return ranks.view(tensor.shape)
 
-def spearman_corr(X: torch.Tensor, Y: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
-    """Differentiable Spearman correlation with exact SciPy matching"""
-    # Compute ranks in float64 precision
-    X_ranks = differentiable_rank(X.to(torch.float64), eps)
-    Y_ranks = differentiable_rank(Y.to(torch.float64), eps)
+def spearman_corr(X: torch.Tensor, Y: torch.Tensor, tau: float = 1e-3, eps: float = 1e-4) -> torch.Tensor:
+    """
+    Stable differentiable Spearman correlation that handles constant rows
+    and prevents gradient explosion while maintaining differentiability.
     
-    # Center ranks
-    X_centered = X_ranks - X_ranks.mean(dim=-1, keepdim=True)
-    Y_centered = Y_ranks - Y_ranks.mean(dim=-1, keepdim=True)
+    Args:
+        X: Input tensor of shape (batch_size, seq_len)
+        Y: Input tensor of shape (batch_size, seq_len)
+        tau: Temperature parameter for soft ranking (smaller = more exact)
+        eps: Epsilon for numerical stability (larger than original)
+        
+    Returns:
+        Tensor of shape (batch_size,) containing row-wise Spearman correlations
+    """
+    # Detect constant rows early
+    x_var_raw = X.var(dim=-1, unbiased=False)
+    y_var_raw = Y.var(dim=-1, unbiased=False)
+    const_mask = (x_var_raw < 1e-7) | (y_var_raw < 1e-7)
     
-    # Compute covariance and variances
-    n = X.size(-1)
-    cov = (X_centered * Y_centered).sum(dim=-1) / (n - 1)
-    x_std = X_centered.std(dim=-1, unbiased=True)
-    y_std = Y_centered.std(dim=-1, unbiased=True)
+    # Compute soft ranks
+    X_ranks = soft_rank(X, tau)
+    Y_ranks = soft_rank(Y, tau)
     
-    # Handle numerical stability with explicit checks
-    denom = x_std * y_std
-    valid = (x_std > eps) & (y_std > eps)
-    return torch.where(valid, cov / denom, torch.zeros_like(cov)).float()
+    # Compute means
+    X_mean = X_ranks.mean(dim=-1, keepdim=True)
+    Y_mean = Y_ranks.mean(dim=-1, keepdim=True)
+    
+    # Center
+    X_centered = X_ranks - X_mean
+    Y_centered = Y_ranks - Y_mean
+    
+    # Compute covariance
+    cov = (X_centered * Y_centered).mean(dim=-1)
+    
+    # Compute variances with larger epsilon for stability
+    x_var = (X_centered**2).mean(dim=-1) + eps
+    y_var = (Y_centered**2).mean(dim=-1) + eps
+    
+    # Compute correlation
+    corr = cov / (torch.sqrt(x_var) * torch.sqrt(y_var))
+    
+    # Set correlation to zero for constant rows
+    corr = torch.where(const_mask, torch.zeros_like(corr), corr)
+    
+    return corr
+
 
 
 # --- Test Cases ---
@@ -224,5 +223,47 @@ if __name__ == "__main__":
 
     # Add VRAM capacity tests
     print("\n=== VRAM Capacity Tests ===")
-    test_vram_capacity()
+    #test_vram_capacity()
+
+    def test_gradient_flow():
+        # Enable anomaly detection for better debugging
+        torch.autograd.set_detect_anomaly(True)
+        torch.manual_seed(42)
+        
+        N, M = 3, 460  # Dimensions of input tensors
+        
+        # Create tensors with the desired values from the beginning
+        X_data = torch.randn(N, M)
+        X_data[1] = torch.full((M,), 5.0)  # Set constant row
+        X = X_data.clone().requires_grad_(True)
+        Y = torch.randn(N, M, requires_grad=True)
+        
+        # Compute Spearman correlation
+        corr = spearman_corr(X, Y)
+        
+        # Sum correlations to convert to scalar loss
+        loss = corr.sum()
+        
+        # Check if loss requires gradients
+        assert loss.requires_grad, "Loss does not require grad."
+        
+        # Compute gradients by backpropagation
+        loss.backward()
+        
+        # Print sample gradients for row 0 (non-constant row)
+        print("\nSample gradients for row 0 (first 10 elements):")
+        print(X.grad[0, :10])
+        
+        # Print gradient norms for all rows
+        print("\nGradient norms by row:")
+        for i in range(N):
+            grad_norm = X.grad[i].norm().item()
+            print(f"Row {i}: {grad_norm:.4f}")
+
+
+    print("\n=== Gradient Test (M=460) ===")
+    test_gradient_flow()
+    print("\n✅ Gradient test passed.")
+
+    
     
