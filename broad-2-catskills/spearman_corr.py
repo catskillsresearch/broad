@@ -112,6 +112,17 @@ def spearman_corr(X, Y, tau=1e-3, eps=1e-4):
 
 # --- Test Cases ---
 if __name__ == "__main__":
+    from scipy.stats import spearmanr
+    import numpy as np
+    X = torch.randn(2, 5, requires_grad=True)
+    Y = torch.randn(2, 5, requires_grad=True)
+    corr = spearman_corr(X, Y, tau=0.1)
+    print("corr", corr)
+    loss = corr.mean()
+    loss.backward()  # This should work without errors
+    print(X.grad)  # Should show non-zero gradients
+    quit()
+    
     import numpy as np
     from scipy.stats import spearmanr
     from torchmetrics.functional import spearman_corrcoef
