@@ -1,26 +1,9 @@
 import torch
+from spearman_corr import spearman_corr
 
 def differentiable_hard_spearman_validation(y_hat, y):
-    # Rank genes within samples (dim=1)
-    y_rank = torch.argsort(torch.argsort(y, dim=1), dim=1).float()
-    y_hat_rank = torch.argsort(torch.argsort(y_hat, dim=1), dim=1).float()
-    
-    # Straight-through estimator preserves gradients
-    y_hat_rank = y_hat_rank + (y_hat - y_hat.detach())
-    
-    # Center ranks per sample
-    y_centered = y_rank - y_rank.mean(dim=1, keepdim=True)
-    y_hat_centered = y_hat_rank - y_hat_rank.mean(dim=1, keepdim=True)
-    
-    # Compute covariance and sum of squares directly
-    covariance = (y_centered * y_hat_centered).sum(dim=1)
-    sum_sq_y = (y_centered ** 2).sum(dim=1)
-    sum_sq_y_hat = (y_hat_centered ** 2).sum(dim=1)
-    
-    # Calculate correlation with numerical stability
-    spearman = covariance / (torch.sqrt(sum_sq_y * sum_sq_y_hat) + 1e-6)
-    
-    return spearman.mean()
+    rho = spearman_corr(y_hat, y)
+    return rho.mean()
 
 if __name__ == "__main__":
     import torch
