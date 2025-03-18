@@ -65,7 +65,7 @@ sweep_config = {
         "diagnosis": {"values": diagnoses[0:1]},
         "precision": {"value": "16-mixed"},
         "cudnn_benchmark": {"values": [True]},
-        "batch_size": {"values": [16000]},
+        "batch_size": {"values": [2000]},
         "max_epochs": {"value": 100000},
         "lr": {"values": [3e-5]},
         "gradient_clip_val": {"values": [0.2]},
