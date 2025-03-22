@@ -114,83 +114,126 @@ def eye_like(input_tensor):
     m = input_tensor.size(1) if input_tensor.dim() > 1 else n
     return torch.eye(n, m, dtype=input_tensor.dtype, device=input_tensor.device)
 
+
+def log_det(A):
+    return 2 * torch.sum(torch.log(torch.diagonal(torch.linalg.cholesky(A))))
+
 class HybridLoss(nn.Module):
     def __init__(self, gene_covariance, temperature=1.0, spearman_weight=1.0):
         super().__init__()
         self.valid_genes_mask = gene_covariance['valid_genes']
         
-        # Stabilized temperature with slower learning
-        self.temperature = nn.Parameter(torch.tensor(temperature, dtype=torch.float32), requires_grad=True)
-        self.register_buffer('temp_lower', torch.tensor(0.1))
-        self.register_buffer('temp_upper', torch.tensor(2.0))
+        # Temperature control
+        self.temperature = nn.Parameter(torch.tensor(temperature), requires_grad=True)
+        self.register_buffer('temp_bounds', torch.tensor([0.05, 2.0]))
         
-        # Controlled spearman weighting
-        self.spearman_weight = nn.Parameter(torch.tensor(spearman_weight, dtype=torch.float32), requires_grad=True)
-        self.register_buffer('weight_min', torch.tensor(0.1))
-        self.register_buffer('weight_max', torch.tensor(500.0))
-        self.mse_weight = nn.Parameter(torch.tensor(1.0))  # New learnable weight
-        self.cov_weight = nn.Parameter(torch.tensor(0.1))  # Now learnable
+        # Loss weights with constrained learning
+        self.spearman_weight = nn.Parameter(torch.tensor(float(spearman_weight)))
+        self.register_buffer('weight_bounds', torch.tensor([0.1, 500.0]))
+        self.cov_weight = 0.01  # Fixed lower weight
         
-        # Enhanced covariance regularization
-        cov_matrix = gene_covariance['cov'] + torch.eye(gene_covariance['cov'].size(0), 
-                       device=gene_covariance['cov'].device) * torch.trace(gene_covariance['cov'])*1e-4
-        self.register_buffer('cov_inv', torch.linalg.pinv(cov_matrix.float()))
+        # Regularized covariance setup
+        biological_cov = gene_covariance['cov']
+        reg_cov = biological_cov + torch.eye(biological_cov.size(0), 
+                                             device=biological_cov.device) * torch.trace(biological_cov)*1e-3
+        self.register_buffer('cov_inv', torch.linalg.pinv(reg_cov))
         
-        # Variance tracking with biological priors
-        self.register_buffer('reference_vars', gene_covariance['variances'].float())
-        self.var_momentum = 0.9
-        self.register_buffer('running_vars', self.reference_vars.clone())  # Initialize with biological variances
-        self.register_buffer('cov_eps', torch.tensor(1e-3))  # Increased epsilon
+        # Variance preservation
+        self.register_buffer('ref_vars', gene_covariance['variances'])
+        self.register_buffer('running_vars', self.ref_vars.clone())
+        self.var_momentum = 0.95
+            
+    def stable_covariance(self, matrix):
+        n = matrix.size(0)
+        centered = matrix - matrix.mean(0)
+        cov = centered.T @ centered / (n - 1)
+        
+        # Cast to float32 for numerical operations
+        cov_float32 = cov.to(torch.float32)
+        
+        # Increase regularization term
+        reg_term = torch.eye(cov_float32.shape[0], device=cov_float32.device) * 1e-4
+        cov_float32 += reg_term
+        
+        try:
+            # Try eigenvalue decomposition
+            S, U = torch.linalg.eigh(cov_float32)
+            
+            # Clamp eigenvalues to ensure positivity
+            S = torch.clamp(S, min=1e-6)
+            
+            # Reconstruct the covariance matrix
+            cov_float32 = U @ torch.diag(S) @ U.T
+        except RuntimeError:
+            # Fallback to a more stable method if eigh fails
+            print("Warning: Eigenvalue decomposition failed. Using fallback method.")
+            try:
+                # Try matrix inversion with increased regularization
+                reg_term = torch.eye(cov_float32.shape[0], device=cov_float32.device) * 1e-3
+                cov_float32 = torch.linalg.inv(torch.linalg.inv(cov_float32 + reg_term) + reg_term)
+            except RuntimeError:
+                # If inversion fails, use diagonal approximation
+                print("Warning: Matrix inversion failed. Using diagonal approximation.")
+                cov_float32 = torch.diag(torch.clamp(torch.diag(cov_float32), min=1e-6))
+        
+        # Cast back to original dtype and add regularization
+        return (cov_float32 + self.cov_reg.to(cov_float32.dtype)).to(matrix.dtype)
 
     def forward(self, y_hat, y):
         valid_y_hat = y_hat[:, self.valid_genes_mask]
         valid_y = y[:, self.valid_genes_mask]
 
-        # Gradient-stable standardization
+        # Covariance calculation (without standardization)
         centered_hat = valid_y_hat - valid_y_hat.mean(0)
-        centered_hat = centered_hat / (centered_hat.std(0, keepdim=True) + 1e-6)
-        
-        # Regularized covariance calculation
         n = centered_hat.size(0)
         model_cov = (centered_hat.T @ centered_hat) / (n - 1 + 1e-6)
-        trace_cov = torch.trace(model_cov)
-        model_cov += (self.cov_eps * trace_cov / model_cov.size(0)) * torch.eye(
-            model_cov.size(0), device=model_cov.device)
 
-        # Stabilized Cholesky with fallback
+        # Regularize model covariance
+        trace = torch.trace(model_cov)
+        model_cov += torch.eye(model_cov.size(0), device=model_cov.device) * trace*1e-3
+
+        # Cast to float32 for logdet operation
+        model_cov_float32 = model_cov.float()
+
+        # Stabilized covariance loss
         try:
-            L = torch.linalg.cholesky(model_cov)
+            L = torch.linalg.cholesky(model_cov_float32)
             logdet = 2 * torch.sum(torch.log(torch.diag(L) + 1e-6))
         except RuntimeError:
-            model_cov_reg = model_cov + torch.eye(model_cov.size(0), device=model_cov.device) * trace_cov*1e-3
-            logdet = torch.logdet(model_cov_reg)
+            model_cov_float32 += torch.eye(model_cov_float32.size(0), device=model_cov_float32.device) * trace*1e-2
+            logdet = torch.logdet(model_cov_float32)
 
-        # Controlled covariance loss
-        cov_loss = torch.trace(model_cov @ self.cov_inv) - logdet
-        
-        # Temperature-constrained Spearman
-        safe_temp = self.temperature.clamp(min=self.temp_lower, max=self.temp_upper)
-        spearman_loss = -average_spearman_correlation(valid_y_hat, valid_y, safe_temp)
-        spearman_corr = - spearman_loss
-        
-        # Adaptive loss weighting
-        safe_weight = self.spearman_weight.clamp(min=self.weight_min, max=self.weight_max)
-        
-        # Variance-aware regularization
-        model_vars = torch.var(valid_y_hat, dim=0) + 1e-8
-        self.running_vars = torch.where(
-            torch.isnan(self.running_vars),
-            model_vars.detach(),
-            self.var_momentum*self.running_vars + (1-self.var_momentum)*model_vars.detach()
+        cov_loss = (torch.trace(model_cov_float32 @ self.cov_inv.float()) - logdet) * self.cov_weight
+
+        # Temperature-controlled Spearman with clamping
+        safe_temp = self.temperature.clamp(*self.temp_bounds)
+        spearman_corr = average_spearman_correlation(
+            valid_y_hat, 
+            valid_y,
+            safe_temp
         )
-        var_loss = F.huber_loss(model_vars, self.running_vars, delta=0.5)
-        mse_loss = F.mse_loss(valid_y_hat, valid_y)
-        cov_loss = self.cov_weight * cov_loss
-        spearman_loss = safe_weight * spearman_loss 
-        var_loss = 0.005 * var_loss
-        mse_loss = self.mse_weight * mse_loss
+        safe_weight = self.spearman_weight.clamp(*self.weight_bounds)
+        spearman_loss = -spearman_corr * safe_weight
+
+        # Variance tracking with log space
+        current_vars = torch.var(valid_y_hat, dim=0)
+        self.running_vars = self.var_momentum*self.running_vars + (1-self.var_momentum)*current_vars.detach()
+        var_loss = F.mse_loss(
+            torch.log(current_vars + 1e-6), 
+            torch.log(self.running_vars + 1e-6)
+        ) * 0.1  # Reduced from 0.01
+
+        # MSE with adaptive scaling
+        mse_loss = F.mse_loss(valid_y_hat, valid_y) * (1.0 + 9.0 * torch.sigmoid(-spearman_corr))
         
-        total_loss = torch.nan_to_num(cov_loss + spearman_loss + var_loss + mse_loss,  nan=1e6, posinf=1e6, neginf=-1e6)
+        total_loss = cov_loss + spearman_loss + var_loss + mse_loss
+        
+        # NaN protection
+        if torch.isnan(total_loss).any():
+            total_loss = torch.where(torch.isnan(total_loss), 
+                                   torch.zeros_like(total_loss), 
+                                   total_loss)
+        
         return {
             "val_loss": total_loss,
             "cov_loss": cov_loss,
@@ -199,6 +242,7 @@ class HybridLoss(nn.Module):
             "var_loss": var_loss,
             "mse_loss": mse_loss
         }
+
 
 class ResidualBlock(nn.Module):
     def __init__(self, in_channels, out_channels):
@@ -285,17 +329,19 @@ class EnhancedRankAwareAttention(nn.Module):
         return self.norm(ffn_out + x).squeeze(1)
 
 class VariancePreserver(nn.Module):
-    def __init__(self, reference_variances, min_scale=1e-2, max_scale=100.0):
+    def __init__(self, reference_variances, min_scale=0.5, max_scale=2.0):
         super().__init__()
         self.register_buffer('ref_vars', reference_variances)
-        self.min_scale = min_scale
-        self.max_scale = max_scale
+        self.scale = nn.Parameter(torch.ones_like(reference_variances))
+        self.register_buffer('scale_bounds', torch.tensor([min_scale, max_scale]))
         
     def forward(self, x):
         current_vars = torch.var(x, dim=0, keepdim=True) + 1e-6
-        scale_factor = torch.sqrt((self.ref_vars + 1e-6) / current_vars)
-        scale_factor = torch.clamp(scale_factor, self.min_scale, self.max_scale)
+        scale_factor = torch.sqrt(self.ref_vars / current_vars)
+        scale_factor = torch.clamp(scale_factor * self.scale, 
+                                 *self.scale_bounds)
         return x * scale_factor
+
 
 class RankAttentionWrapper(nn.Module):
     def __init__(self, attention_module):
@@ -323,14 +369,14 @@ class RankPreservingLayer(nn.Module):
         return output
 
 class GeneEncoderDecoder(LightningModule):
-    def __init__(self, lr=3e-5, gene_covariance=None, temperature=0.5, spearman_weight=1500):  # Lower default LR
+    def __init__(self, lr=1e-5, gene_covariance=None, temperature=0.5, spearman_weight=1500):  # Lower default lr
         super().__init__()
         self.valid_gene_count = int(torch.sum(gene_covariance['valid_genes']))
         self.lr = lr
         
-        # Enhanced encoder with gradient-safe layers
+        # Enhanced encoder initialization
         self.encoder = nn.Sequential(
-            spectral_norm(nn.Conv2d(3, 32, 3, padding=1)),  # Added spectral norm
+            spectral_norm(nn.Conv2d(3, 32, 3, padding=1)),
             nn.GELU(),
             nn.MaxPool2d(2),
             ResidualBlock(32, 64),
@@ -341,43 +387,63 @@ class GeneEncoderDecoder(LightningModule):
             nn.Dropout(0.2)
         )
         
+        # Improved decoder initialization
         self.decoder = nn.Sequential(
             spectral_norm(nn.Linear(1024, 2048)),
             nn.GELU(),
-            nn.Dropout(0.3),  # Increased dropout
+            nn.Dropout(0.3),
             spectral_norm(nn.Linear(2048, 4096)),
             nn.GELU(),
             spectral_norm(nn.Linear(4096, self.valid_gene_count)),
-            VariancePreserver(gene_covariance['variances'], min_scale=0.5, max_scale=2.0),  # Wider scaling
-            RankPreservingLayer(self.valid_gene_count),  # Added rank preservation
+            VariancePreserver(gene_covariance['variances']),
             nn.LayerNorm(self.valid_gene_count),
-            nn.Mish()  # More powerful activation
+            nn.Mish()
         )
-                # Weight initialization with gradient-aware constraints
-        for module in self.modules():
-            if isinstance(module, nn.Linear):
-                nn.init.orthogonal_(module.weight)
-                if module.bias is not None:
-                    nn.init.constant_(module.bias, 0.01)
         
+        # Proper Kaiming initialization for decoder
+        for layer in [self.decoder[0], self.decoder[3], self.decoder[5]]:
+            nn.init.kaiming_normal_(layer.weight, mode='fan_in', nonlinearity='relu')
+            nn.init.constant_(layer.bias, 0.01)
+            
         self.lossFn = HybridLoss(gene_covariance=gene_covariance,
                                temperature=temperature,
                                spearman_weight=spearman_weight)
-    
+
     def configure_optimizers(self):
         optimizer = AdamW([
             {'params': self.encoder.parameters(), 'weight_decay': 1e-4},
             {'params': self.decoder.parameters(), 'weight_decay': 1e-5},
-            {'params': self.lossFn.parameters(), 'lr': 1e-3}  # Higher LR for loss params
-        ], lr=self.lr, betas=(0.95, 0.999), eps=1e-7)  # Tighter beta values
+            {'params': self.lossFn.parameters(), 'lr': 1e-4}
+        ], lr=self.lr, betas=(0.9, 0.999), eps=1e-8)
         
-        scheduler = {
-            'scheduler': CosineAnnealingWarmRestarts(optimizer, T_0=200, eta_min=1e-6),
-            'interval': 'step',
-            'frequency': 50
+        return {
+            'optimizer': optimizer,
+            'lr_scheduler': {
+                'scheduler': CosineAnnealingWarmRestarts(optimizer, T_0=100, eta_min=1e-6),
+                'interval': 'step',
+                'frequency': 50
+            },
+            'gradient_clip_val': 1.0,
+            'gradient_clip_algorithm': 'norm'
         }
-        return [optimizer], [scheduler]
-
+        
+    def on_after_backward(self):
+        # Enhanced gradient handling
+        with torch.no_grad():
+            global_grad_norm = 0.0
+            for param in self.parameters():
+                if param.grad is not None:
+                    param.grad = torch.where(
+                        torch.isnan(param.grad),
+                        torch.zeros_like(param.grad),
+                        param.grad
+                    )
+                    global_grad_norm += param.grad.norm(2).item() ** 2
+            global_grad_norm = global_grad_norm ** 0.5
+            
+            clip_value = min(1.0, 10.0/global_grad_norm) if global_grad_norm > 1e-6 else 1.0
+            torch.nn.utils.clip_grad_norm_(self.parameters(), clip_value)
+            
     def forward(self, x):
         x = x.permute(0, 3, 1, 2)  # Fix channel position
         assert x.shape[1:] == torch.Size([3, 32, 32]), \
@@ -406,17 +472,6 @@ class GeneEncoderDecoder(LightningModule):
         losses = self.lossFn(y_hat, y)
         self.log_dict({f'test_{key}': losses[key] for key in losses}, prog_bar=True)
         return losses['val_loss']
-
-    def on_after_backward(self):
-        # Gradient clipping with nan protection
-        with torch.no_grad():
-            for param in self.parameters():
-                if param.grad is not None:
-                    param.grad = torch.where(torch.isnan(param.grad),
-                                           torch.zeros_like(param.grad),
-                                           param.grad)
-            
-            torch.nn.utils.clip_grad_norm_(self.parameters(), 1.0)
             
 class BiologicalMetrics(Callback):
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
