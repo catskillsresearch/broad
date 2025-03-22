@@ -35,7 +35,7 @@ sweep_config = {
         "diagnosis": {"values": diagnoses[0:1]},
         "precision": {"value": "16-mixed"},
         "cudnn_benchmark": {"values": [True]},
-        "batch_size": {"values": [2000]},  # Test different batch sizes
+        "batch_size": {"values": [2700]},  # Test different batch sizes
         "max_epochs": {"value": 100000},
         "lr": {"values": [1e-4]},  # Test higher learning rates
         "gradient_clip_val": {"values": [1.0]},
@@ -174,27 +174,31 @@ class HybridLoss(nn.Module):
         safe_weight = self.spearman_weight.clamp(min=self.weight_min, max=self.weight_max)
         
         # Variance-aware regularization
-        model_vars = torch.var(valid_y_hat, dim=0)
-        self.running_vars = self.var_momentum*self.running_vars + (1-self.var_momentum)*model_vars.detach()
-        var_loss = F.huber_loss(model_vars, self.running_vars, delta=0.5)  # Increased delta
+        model_vars = torch.var(valid_y_hat, dim=0) + 1e-8
+        self.running_vars = torch.where(
+            torch.isnan(self.running_vars),
+            model_vars.detach(),
+            self.var_momentum*self.running_vars + (1-self.var_momentum)*model_vars.detach()
+        )
+        var_loss = F.huber_loss(model_vars, self.running_vars, delta=0.5)
 
-        # Balanced loss components
-        total_loss = (
+        # Balanced loss components with adjusted weights
+        total_loss = torch.nan_to_num(
             0.1 * cov_loss +
             safe_weight * spearman_loss +
-            0.01 * var_loss +
-            F.mse_loss(valid_y_hat, valid_y)
+            0.005 * var_loss +  # Reduced var loss weight
+            0.5 * F.mse_loss(valid_y_hat, valid_y),  # Increased MSE weight
+            nan=1e6, posinf=1e6, neginf=-1e6
         )
 
-        # NaN protection
-        if torch.isnan(total_loss).any():
-            return {"val_loss": torch.nan_to_num(total_loss, nan=1e6), 
-                    "cov_loss": cov_loss, "spearman_loss": spearman_loss,
-                    "var_loss": var_loss, "mse_loss": F.mse_loss(valid_y_hat, valid_y)}
+        return {
+            "val_loss": total_loss,
+            "cov_loss": cov_loss,
+            "spearman_loss": spearman_loss,
+            "var_loss": var_loss,
+            "mse_loss": F.mse_loss(valid_y_hat, valid_y)
+        }
 
-        return {"val_loss": total_loss, "cov_loss": cov_loss,
-                "spearman_loss": spearman_loss, "var_loss": var_loss,
-                "mse_loss": F.mse_loss(valid_y_hat, valid_y)}
 
 class ResidualBlock(nn.Module):
     def __init__(self, in_channels, out_channels):
@@ -281,14 +285,16 @@ class EnhancedRankAwareAttention(nn.Module):
         return self.norm(ffn_out + x).squeeze(1)
 
 class VariancePreserver(nn.Module):
-    def __init__(self, reference_variances):
+    def __init__(self, reference_variances, min_scale=1e-2, max_scale=100.0):
         super().__init__()
         self.register_buffer('ref_vars', reference_variances)
+        self.min_scale = min_scale
+        self.max_scale = max_scale
         
     def forward(self, x):
-        # Standardize outputs
-        current_vars = torch.var(x, dim=0, keepdim=True)
-        scale_factor = torch.sqrt((self.ref_vars + 1e-6) / (current_vars + 1e-6))
+        current_vars = torch.var(x, dim=0, keepdim=True) + 1e-6
+        scale_factor = torch.sqrt((self.ref_vars + 1e-6) / current_vars)
+        scale_factor = torch.clamp(scale_factor, self.min_scale, self.max_scale)
         return x * scale_factor
 
 class RankAttentionWrapper(nn.Module):
@@ -320,6 +326,7 @@ class GeneEncoderDecoder(LightningModule):
     def __init__(self, lr=3e-5, gene_covariance=None, temperature=0.5, spearman_weight=1500):  # Lower default LR
         super().__init__()
         self.valid_gene_count = int(torch.sum(gene_covariance['valid_genes']))
+        self.lr = lr
         
         # Enhanced encoder with gradient-safe layers
         self.encoder = nn.Sequential(
@@ -334,13 +341,13 @@ class GeneEncoderDecoder(LightningModule):
             nn.Dropout(0.2)
         )
         
-        # Stabilized decoder
         self.decoder = nn.Sequential(
             spectral_norm(nn.Linear(1024, 2048)),
             nn.GELU(),
             nn.Dropout(0.1),
             spectral_norm(nn.Linear(2048, self.valid_gene_count)),
             VariancePreserver(gene_covariance['variances']),
+            nn.LayerNorm(self.valid_gene_count),  # Added normalization
             nn.SiLU()
         )
         
@@ -360,8 +367,7 @@ class GeneEncoderDecoder(LightningModule):
             {'params': self.encoder.parameters(), 'weight_decay': 1e-4},
             {'params': self.decoder.parameters(), 'weight_decay': 1e-5},
             {'params': self.lossFn.parameters(), 'weight_decay': 0}
-        ], lr=1e-5, betas=(0.9, 0.999), eps=1e-7)  # Lower learning rate
-        
+        ], lr=self.lr, betas=(0.9, 0.999), eps=1e-8)  # Use self.lr instead of hardcoded value
         scheduler = {
             'scheduler': CosineAnnealingWarmRestarts(optimizer, T_0=1000, eta_min=1e-7),
             'interval': 'step'
