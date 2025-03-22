@@ -128,7 +128,9 @@ class HybridLoss(nn.Module):
         self.spearman_weight = nn.Parameter(torch.tensor(spearman_weight, dtype=torch.float32), requires_grad=True)
         self.register_buffer('weight_min', torch.tensor(0.1))
         self.register_buffer('weight_max', torch.tensor(500.0))
-
+        self.mse_weight = nn.Parameter(torch.tensor(1.0))  # New learnable weight
+        self.cov_weight = nn.Parameter(torch.tensor(0.1))  # Now learnable
+        
         # Enhanced covariance regularization
         cov_matrix = gene_covariance['cov'] + torch.eye(gene_covariance['cov'].size(0), 
                        device=gene_covariance['cov'].device) * torch.trace(gene_covariance['cov'])*1e-4
@@ -169,6 +171,7 @@ class HybridLoss(nn.Module):
         # Temperature-constrained Spearman
         safe_temp = self.temperature.clamp(min=self.temp_lower, max=self.temp_upper)
         spearman_loss = -average_spearman_correlation(valid_y_hat, valid_y, safe_temp)
+        spearman_corr = - spearman_loss
         
         # Adaptive loss weighting
         safe_weight = self.spearman_weight.clamp(min=self.weight_min, max=self.weight_max)
@@ -181,24 +184,21 @@ class HybridLoss(nn.Module):
             self.var_momentum*self.running_vars + (1-self.var_momentum)*model_vars.detach()
         )
         var_loss = F.huber_loss(model_vars, self.running_vars, delta=0.5)
-
-        # Balanced loss components with adjusted weights
-        total_loss = torch.nan_to_num(
-            0.1 * cov_loss +
-            safe_weight * spearman_loss +
-            0.005 * var_loss +  # Reduced var loss weight
-            0.5 * F.mse_loss(valid_y_hat, valid_y),  # Increased MSE weight
-            nan=1e6, posinf=1e6, neginf=-1e6
-        )
-
+        mse_loss = F.mse_loss(valid_y_hat, valid_y)
+        cov_loss = self.cov_weight * cov_loss
+        spearman_loss = safe_weight * spearman_loss 
+        var_loss = 0.005 * var_loss
+        mse_loss = self.mse_weight * mse_loss
+        
+        total_loss = torch.nan_to_num(cov_loss + spearman_loss + var_loss + mse_loss,  nan=1e6, posinf=1e6, neginf=-1e6)
         return {
             "val_loss": total_loss,
             "cov_loss": cov_loss,
+            "spearman_corr": spearman_corr,
             "spearman_loss": spearman_loss,
             "var_loss": var_loss,
-            "mse_loss": F.mse_loss(valid_y_hat, valid_y)
+            "mse_loss": mse_loss
         }
-
 
 class ResidualBlock(nn.Module):
     def __init__(self, in_channels, out_channels):
@@ -344,14 +344,16 @@ class GeneEncoderDecoder(LightningModule):
         self.decoder = nn.Sequential(
             spectral_norm(nn.Linear(1024, 2048)),
             nn.GELU(),
-            nn.Dropout(0.1),
-            spectral_norm(nn.Linear(2048, self.valid_gene_count)),
-            VariancePreserver(gene_covariance['variances']),
-            nn.LayerNorm(self.valid_gene_count),  # Added normalization
-            nn.SiLU()
+            nn.Dropout(0.3),  # Increased dropout
+            spectral_norm(nn.Linear(2048, 4096)),
+            nn.GELU(),
+            spectral_norm(nn.Linear(4096, self.valid_gene_count)),
+            VariancePreserver(gene_covariance['variances'], min_scale=0.5, max_scale=2.0),  # Wider scaling
+            RankPreservingLayer(self.valid_gene_count),  # Added rank preservation
+            nn.LayerNorm(self.valid_gene_count),
+            nn.Mish()  # More powerful activation
         )
-        
-        # Weight initialization with gradient-aware constraints
+                # Weight initialization with gradient-aware constraints
         for module in self.modules():
             if isinstance(module, nn.Linear):
                 nn.init.orthogonal_(module.weight)
@@ -366,11 +368,13 @@ class GeneEncoderDecoder(LightningModule):
         optimizer = AdamW([
             {'params': self.encoder.parameters(), 'weight_decay': 1e-4},
             {'params': self.decoder.parameters(), 'weight_decay': 1e-5},
-            {'params': self.lossFn.parameters(), 'weight_decay': 0}
-        ], lr=self.lr, betas=(0.9, 0.999), eps=1e-8)  # Use self.lr instead of hardcoded value
+            {'params': self.lossFn.parameters(), 'lr': 1e-3}  # Higher LR for loss params
+        ], lr=self.lr, betas=(0.95, 0.999), eps=1e-7)  # Tighter beta values
+        
         scheduler = {
-            'scheduler': CosineAnnealingWarmRestarts(optimizer, T_0=1000, eta_min=1e-7),
-            'interval': 'step'
+            'scheduler': CosineAnnealingWarmRestarts(optimizer, T_0=200, eta_min=1e-6),
+            'interval': 'step',
+            'frequency': 50
         }
         return [optimizer], [scheduler]
 
