@@ -11,7 +11,7 @@ from relabel import relabel
 from set_random_seeds import set_random_seeds
 from torch import nn
 from torch.optim import AdamW
-from torch.optim.lr_scheduler import LinearLR
+from torch.optim.lr_scheduler import LinearLR, CosineAnnealingLR
 import numpy as np
 import torch, wandb, os, glob, math
 import torch.nn as nn
@@ -35,10 +35,10 @@ sweep_config = {
         "diagnosis": {"values": diagnoses[0:1]},
         "precision": {"value": "16-mixed"},
         "cudnn_benchmark": {"values": [True]},
-        "batch_size": {"values": [64]},  # Test different batch sizes
+        "batch_size": {"values": [3200]},  # Test different batch sizes
         "max_epochs": {"value": 100000},
         "lr": {"values": [1e-4]},  # Test higher learning rates
-        "gradient_clip_val": {"values": [0.5]},
+        "gradient_clip_val": {"values": [1.0]},
         "train_split": {"value": 0.8},
         "val_split": {"value": 0.1},
         "float32_matmul_precision": {"values": ["high"]},
@@ -115,51 +115,76 @@ def eye_like(input_tensor):
     return torch.eye(n, m, dtype=input_tensor.dtype, device=input_tensor.device)
 
 class HybridLoss(nn.Module):
-    def __init__(self, gene_covariance, temperature, spearman_weight):
+    def __init__(self, gene_covariance, temperature=0.5, spearman_weight=500):
         super().__init__()
-        # Initialize base parameters
-        self.temperature = temperature
-        self.spearman_weight = spearman_weight
-        self.current_epoch = 0
+        self.valid_genes_mask = gene_covariance['valid_genes']
+        self.temperature = nn.Parameter(torch.tensor(temperature).clamp(min=0.01, max=1.0))  # Clamped temperature
+        self.spearman_weight = spearman_weight  # Keep as fixed scalar
         
-        # Biological reference initialization
-        self.register_buffer('reference_cov', gene_covariance['cov'] + 1e-4 * eye_like(gene_covariance['cov']))
-        self.register_buffer('valid_genes_mask', gene_covariance['valid_genes'])
-        self.register_buffer('reference_variances', gene_covariance['variances'])
+        # Regularized covariance matrix with eigen decomposition
+        cov_matrix = gene_covariance['cov'] + torch.eye(gene_covariance['cov'].size(0), 
+                                                      device=gene_covariance['cov'].device) * 1e-3
+        L, Q = torch.linalg.eigh(cov_matrix)
+        self.register_buffer('L', L.clamp_min(1e-4))
+        self.register_buffer('Q', Q)
         
-        # Loss components
-        self.mse_criterion = nn.MSELoss()
-        self.alpha = 0.5  # Covariance loss weight
-        self.beta = 1.0   # Variance preservation weight
-        
+        # Variance stabilization with moving average
+        self.register_buffer('reference_vars', gene_covariance['variances'])
+        self.register_buffer('running_vars', gene_covariance['variances'].clone())
+        self.var_momentum = 0.9
+
     def forward(self, y_hat, y):
-        # Gene selection mask
         valid_y_hat = y_hat[:, self.valid_genes_mask]
         valid_y = y[:, self.valid_genes_mask]
-        
-        # Covariance preservation
-        model_cov = torch.cov(valid_y_hat.T) + 1e-6 * torch.eye(valid_y_hat.shape[1], device=device)
-        self.cov_loss = F.mse_loss(model_cov, self.reference_cov)
-        
-        # Spearman correlation
-        self.spearman_loss = -average_spearman_correlation(valid_y_hat, valid_y, self.temperature)
-        
-        # Variance preservation
-        model_vars = torch.var(valid_y_hat, dim=0)
-        self.var_loss = F.mse_loss(model_vars, self.reference_variances)
 
-        # MSE
-        self.mse_loss = F.mse_loss(y_hat, y)
-         
-        # Weighted combination
-        self.total_loss = (
-            self.alpha * self.cov_loss +
-            self.spearman_weight * self.spearman_loss +
-            self.beta * self.var_loss + 
+        # Input stabilization
+        valid_y_hat = torch.where(torch.isfinite(valid_y_hat), valid_y_hat, torch.zeros_like(valid_y_hat))
+        valid_y = torch.where(torch.isfinite(valid_y), valid_y, torch.zeros_like(valid_y))
+
+        # Stabilized MSE with input normalization
+        self.mse_loss = F.mse_loss(
+            (valid_y_hat - valid_y_hat.mean(0)) / (valid_y_hat.std(0) + 1e-6),
+            (valid_y - valid_y.mean(0)) / (valid_y.std(0) + 1e-6)
+        )
+
+        # Regularized Spearman calculation
+        with torch.no_grad():
+            spearman_weight = torch.tensor(self.spearman_weight, 
+                                         device=valid_y_hat.device).clamp(max=1000)
+        
+        self.spearman_loss = -average_spearman_correlation(
+            valid_y_hat, 
+            valid_y, 
+            self.temperature.abs() + 0.1
+        )
+
+        # Covariance matching with preconditioned gradient
+        centered_hat = valid_y_hat - valid_y_hat.mean(0)
+        model_cov = centered_hat.T @ centered_hat / (centered_hat.size(0) - 1)
+        
+        # Project onto eigenbasis for stable comparison
+        diff_cov = self.Q.T @ (model_cov - self.L.diag()) @ self.Q
+        self.cov_loss = torch.norm(diff_cov, p='fro') / (2 * model_cov.size(0))
+
+        # Adaptive variance matching
+        model_vars = torch.var(valid_y_hat, dim=0)
+        self.running_vars = self.var_momentum * self.running_vars + (1 - self.var_momentum) * model_vars.detach()
+        self.var_loss = F.huber_loss(
+            model_vars / (self.running_vars + 1e-6),
+            torch.ones_like(model_vars),
+            delta=0.1
+        )
+
+        # Stabilized loss combination
+        total_loss = (
+            0.1 * self.cov_loss +
+            spearman_weight * self.spearman_loss +
+            0.1 * self.var_loss +
             self.mse_loss
         )
+
         return {
-            "val_loss": self.total_loss,
+            "val_loss": total_loss,
             "cov_loss": self.cov_loss,
             "spearman_loss": self.spearman_loss,
             "var_loss": self.var_loss,
@@ -170,13 +195,13 @@ class ResidualBlock(nn.Module):
     def __init__(self, in_features, out_features):
         super().__init__()
         self.block = nn.Sequential(
-            spectral_norm(nn.Linear(in_features, out_features)),
+            nn.utils.weight_norm(nn.Linear(in_features, out_features)),
             nn.LayerNorm(out_features),
             nn.GELU(),
             nn.Dropout(0.2)
         )
         self.shortcut = nn.Linear(in_features, out_features) if in_features != out_features else nn.Identity()
-    
+
     def forward(self, x):
         return self.block(x) + self.shortcut(x)
         
@@ -207,15 +232,17 @@ class GeneBlockDropout(nn.Module):
 class VarianceScaleLayer(nn.Module):
     def __init__(self, reference_variances, epsilon=1e-6):
         super().__init__()
+        # Ensure reference variances match output gene count
         self.register_buffer('ref_vars', reference_variances)
         self.epsilon = epsilon
         self.scale = nn.Parameter(torch.ones_like(reference_variances))
-        
+
     def forward(self, x):
-        current_vars = torch.var(x, dim=0, keepdim=True)
+        # Add batch dimension preservation
+        current_vars = torch.var(x, dim=0, keepdim=True)  # [1, features]
         scale_factor = torch.sqrt(self.ref_vars / (current_vars + self.epsilon))
         return x * scale_factor * self.scale
-
+        
 class EnhancedRankAwareAttention(nn.Module):
     def __init__(self, input_dim, num_heads=4):
         super().__init__()
@@ -280,55 +307,89 @@ class RankPreservingLayer(nn.Module):
         return output
 
 class GeneEncoderDecoder(LightningModule):
-    def __init__(self, lr=3e-5, gene_covariance=None, temperature=0.1, spearman_weight=1000):
+    def __init__(self, lr=3e-5, gene_covariance=None, temperature=0.5, spearman_weight=500):
         super().__init__()
         self.valid_gene_count = int(torch.sum(gene_covariance['valid_genes']))
-        assert self.valid_gene_count > 10, "Insufficient valid genes for normalization"
         
+        # Stabilized encoder
         self.encoder = nn.Sequential(
-            nn.Flatten(),
-            ResidualBlock(32*32*3, 4096),
-            nn.Linear(4096, 2048),
-            nn.LayerNorm(2048),
+            # Add input normalization
+            nn.BatchNorm2d(3),
+            
+            # Adjusted convolution for 32x32 RGB input
+            nn.Conv2d(3, 16, kernel_size=3, stride=2, padding=1),  # Output: [B, 16, 16, 16]
             nn.GELU(),
-            nn.Dropout(0.3)
+            
+            # Add intermediate convolution
+            nn.Conv2d(16, 32, kernel_size=3, padding=1),  # Output: [B, 32, 16, 16]
+            nn.MaxPool2d(2),  # Output: [B, 32, 8, 8]
+            nn.GELU(),
+            
+            nn.Flatten(),  # Output: [B, 32*8*8=2048]
+            
+            spectral_norm(nn.Linear(2048, 1024)),  # Adjusted input features
+            nn.LayerNorm(1024),
+            nn.Dropout(0.3),
+            ResidualBlock(1024, 1024)
         )
         
-        self.var_preserver = VariancePreserver(gene_covariance['variances'])
-        
-        # Modified decoder
+        # Enhanced decoder with gradient stabilization
         self.decoder = nn.Sequential(
-            ResidualBlock(2048, 4096),
-            EnhancedRankAwareAttention(4096),
-            ResidualBlock(4096, 2048),
-            spectral_norm(nn.Linear(2048, self.valid_gene_count)),
-            self.var_preserver
+            spectral_norm(nn.Linear(1024, 2048)),
+            nn.GELU(),
+            nn.Dropout(0.2),
+            spectral_norm(nn.Linear(2048, self.valid_gene_count)),  # First reduce to gene count
+            VarianceScaleLayer(gene_covariance['variances']),  # Now matches 460 features
+            nn.ELU(alpha=0.5)  # Smoother output activation
         )
+
+
+        # Weight initialization with orthogonality constraints
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.orthogonal_(module.weight)
+                nn.init.zeros_(module.bias) if module.bias is not None else None
                 
-        self.lr = lr
-        self.gene_covariance = gene_covariance
         self.lossFn = HybridLoss(
             gene_covariance=gene_covariance,
             temperature=temperature,
             spearman_weight=spearman_weight
         )
+
+
+    def _init_weights(self):
+        for module in self.modules():
+            if isinstance(module, nn.Linear):
+                nn.init.xavier_normal_(module.weight)
+                if module.bias is not None:
+                    nn.init.constant_(module.bias, 0.01)  # Higher initial bias
+    
+    def configure_optimizers(self):
+        optimizer = AdamW([
+            {'params': self.encoder.parameters(), 'weight_decay': 1e-4},
+            {'params': self.decoder.parameters(), 'weight_decay': 1e-5},
+            {'params': self.lossFn.parameters(), 'weight_decay': 0}
+        ], lr=1e-5, betas=(0.9, 0.98))  # Lower learning rate
         
-        self.register_buffer('gene_means', torch.zeros(self.valid_gene_count))
-        self.register_buffer('gene_vars', torch.ones(self.valid_gene_count))
-
-        for name, param in self.named_parameters():
-            if 'weight_u' in name:  # Spectral norm parameters
-                torch.nn.init.orthogonal_(param.data)
-                param.data.clamp_(min=1e-6)
-
+        scheduler = {
+            'scheduler': CosineAnnealingLR(optimizer, 
+                                         T_max=10000,
+                                         eta_min=1e-7),
+            'interval': 'step'
+        }
+        return [optimizer], [scheduler]
+        
     def forward(self, x):
-        #print("Input shape:", x.shape)
+        # Fix channel dimension order: [B, H, W, C] -> [B, C, H, W]
+        x = x.permute(0, 3, 1, 2)  # Fixes channel position
+        
+        # Debug print (optional)
+        # print("Adjusted input shape:", x.shape)  # Should be [3000, 3, 32, 32]
+        
         encoded = self.encoder(x)
-        #print("Encoded shape:", encoded.shape)
         decoded = self.decoder(encoded)
-        #print("Decoded shape:", decoded.shape)
         return decoded
-
+        
     def training_step(self, batch, batch_idx):
         x, y = batch
         y_hat = self(x)
@@ -350,46 +411,34 @@ class GeneEncoderDecoder(LightningModule):
         self.log_dict({f'test_{key}': losses[key] for key in losses}, prog_bar=True)
         return losses['val_loss']
 
-    def configure_optimizers(self):
-        optimizer = AdamW(self.parameters(), lr=self.lr, weight_decay=1e-4)
-        scheduler = LinearLR(optimizer, start_factor=0.01, total_iters=500)
-        return [optimizer], [scheduler]
-
     def on_after_backward(self):
-        for name, param in self.named_parameters():
-            if torch.isnan(param.grad).any():
-                print(f"NaN gradient in {name}")
-
-# Enhanced Trainer Configuration ---------------------------------------------------
-
+        # Gradient stabilization with NaN protection
+        with torch.no_grad():
+            for param in self.parameters():
+                if param.grad is not None:
+                    grad = param.grad.data
+                    if torch.isnan(grad).any():
+                        grad.copy_(torch.randn_like(grad) * 1e-6)
+                    torch.clamp_(grad, -0.1, 0.1)  # Tight gradient clipping
+                    
 class BiologicalMetrics(Callback):
-    def on_train_epoch_start(self, trainer, pl_module):
-        """Update loss function epoch counter"""
-        pl_module.lossFn.current_epoch = trainer.current_epoch
-        
-        # Perform comprehensive biological validation every 10 epochs
-        if trainer.current_epoch % 10 == 0:
-            self._validate_gene_distribution(pl_module)
-    
-    def _validate_gene_distribution(self, pl_module):
-        """Biological variance preservation check"""
-        current_vars = pl_module.gene_vars
-        ref_vars = pl_module.gene_covariance['variances']
-        
-        # Add numerical stability checks
-        ref_vars = torch.clamp(ref_vars, min=1e-4, max=1e4)
-        var_ratio = (current_vars / ref_vars).median()
-        
-        pl_module.log("bio_var_ratio", var_ratio)
-    
     def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
-        """Log granular biological metrics"""
-        biological_metrics = {
-            "gene_var_mean": pl_module.gene_vars.mean(),
-            "active_genes": pl_module.gene_covariance['valid_genes'].sum().float()
-        }
-        trainer.logger.log_metrics(biological_metrics)
-   
+        # Log gradient stats
+        grads = []
+        for name, param in pl_module.named_parameters():
+            if param.grad is not None:
+                grad_norm = torch.norm(param.grad.data)
+                grads.append(grad_norm)
+                if torch.isnan(grad_norm).any():
+                    print(f"NaN gradients detected in {name}")
+                    param.grad.data = torch.where(torch.isnan(param.grad.data),
+                                                  torch.zeros_like(param.grad.data),
+                                                  param.grad.data)
+        
+        if grads:
+            total_grad = torch.stack(grads).mean()
+            pl_module.log("avg_grad_norm", total_grad)
+            
 def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis, gene_covariance):
     def trainer():
         with wandb.init() as run:
@@ -421,8 +470,8 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             )
             early_stop_callback = ResetEarlyStopping(
                 monitor="val_val_loss",
-                patience=10,
-                min_delta=0.001,
+                patience=20,  # Increased patience
+                min_delta=0.005,  # Larger delta for noisy metrics
                 mode="min",
                 verbose=True
             )
