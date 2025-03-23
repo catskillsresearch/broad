@@ -34,15 +34,16 @@ sweep_config = {
     "parameters": {
         "diagnosis": {"values": diagnoses[0:1]},
         "precision": {"value": "16-mixed"},
+        "patience": {"value": 100},
         "cudnn_benchmark": {"values": [True]},
-        "batch_size": {"values": [2500]},  # Test different batch sizes
+        "batch_size": {"values": [9800]},  # Test different batch sizes
         "max_epochs": {"value": 100000},
-        "lr": {"values": [1e-4]},  # Test higher learning rates
-        "gradient_clip_val": {"values": [1.0]},
+        "lr": {"values": [1e-2]},  # Test higher learning rates
+        "gradient_clip_val": {"values": [100.0]},
         "train_split": {"value": 0.8},
         "val_split": {"value": 0.1},
         "float32_matmul_precision": {"values": ["high"]},
-        "temperature": {"values": [0.1]},  # Wider temperature range
+        "temperature": {"values": [0.05]},  # Wider temperature range
         "spearman_weight": {"values": [1000]},
     }
 }
@@ -133,20 +134,14 @@ class HybridLoss(nn.Module):
         self.register_buffer('cov_inv', torch.linalg.pinv(reg_cov))
         
         # Adaptive parameters with constrained optimization
-        self.temperature = nn.Parameter(
-            torch.tensor(temperature).clamp(0.05, 1.0),
-            requires_grad=True
-        )
-        self.spearman_weight = nn.Parameter(
-            torch.tensor(float(spearman_weight)).clamp(500, 2000),
-            requires_grad=True
-        )
-        self.cov_weight = nn.Parameter(torch.tensor(0.01))
+        self.spearman_weight = nn.Parameter(torch.tensor(float(spearman_weight)), requires_grad=True)
+        self.cov_weight = nn.Parameter(torch.tensor(0.01), requires_grad=True)
         
         # Variance tracking
         self.register_buffer('running_vars', gene_covariance['variances'].clone())
         self.var_momentum = 0.99
         self.num_batches_tracked = 0
+        self.temperature = torch.tensor(temperature)
         
     def calculate_cov_loss(self, valid_y_hat, valid_y):
         """Biologically-constrained covariance alignment"""
@@ -163,15 +158,12 @@ class HybridLoss(nn.Module):
         valid_y = (valid_y - valid_y.mean(0)) / (valid_y.std(0) + 1e-7)
         
         # Temperature-controlled ranking
-        spearman_corr = average_spearman_correlation(
+        self.spearman_corr = average_spearman_correlation(
             valid_y_hat,
             valid_y,
-            self.temperature.clamp(min=0.05, max=0.5)
+            self.temperature.clamp(min=0.01, max=0.5)
         )
-        
-        # Constrained weight application
-        constrained_weight = self.spearman_weight.clamp(500, 2000)
-        return -spearman_corr * constrained_weight / 1000
+        return -self.spearman_corr * self.spearman_weight / 1000
 
     def calculate_var_loss(self, valid_y_hat):
         """Numerically stable variance preservation"""
@@ -196,7 +188,6 @@ class HybridLoss(nn.Module):
         
         return F.huber_loss(log_current, log_ref, delta=2.0) * 0.01
 
-
     def calculate_mse_loss(self, valid_y_hat, valid_y):
         """Precision-focused MSE with covariance awareness"""
         return F.mse_loss(valid_y_hat, valid_y) * 2.0
@@ -204,37 +195,33 @@ class HybridLoss(nn.Module):
     def forward(self, y_hat, y):
         valid_y_hat = y_hat[:, self.valid_genes_mask]
         valid_y = y[:, self.valid_genes_mask]
-        
-        # Calculate component losses
-        cov_loss = self.calculate_cov_loss(valid_y_hat, valid_y)
-        spearman_loss = self.calculate_spearman_loss(valid_y_hat, valid_y)
-        var_loss = self.calculate_var_loss(valid_y_hat)
-        mse_loss = self.calculate_mse_loss(valid_y_hat, valid_y)
-        
-        # Dynamic loss balancing
-        total_loss = (
-            0.5 * mse_loss + 
-            1.5 * cov_loss +
-            spearman_loss +
-            0.1 * var_loss
-        )
-        
-        # Gradient normalization
-        grad_norms = [
-            torch.norm(loss) 
-            for loss in [mse_loss, cov_loss, spearman_loss, var_loss]
-        ]
-        total_loss = total_loss / (sum(grad_norms) + 1e-7)
-        
-        return {
-            "val_loss": total_loss,
-            "cov_loss": cov_loss,
-            "spearman_corr": -spearman_loss / self.spearman_weight.detach(),
-            "spearman_loss": spearman_loss,
-            "var_loss": var_loss,
-            "mse_loss": mse_loss
-        }
 
+        mse_loss = self.calculate_mse_loss(valid_y_hat, valid_y)
+        total_loss = mse_loss
+        if mse_loss < 0.2:
+            spearman_loss = self.calculate_spearman_loss(valid_y_hat, valid_y)
+            total_loss += spearman_loss
+            if spearman_loss > 0.5:
+                cov_loss = self.calculate_cov_loss(valid_y_hat, valid_y)
+                var_loss = self.calculate_var_loss(valid_y_hat)
+                total_loss += cov_loss + var_loss
+                return {
+                    "val_loss": total_loss,
+                    "cov_loss": cov_loss,
+                    "spearman_corr": self.spearman_corr,
+                    "spearman_loss": spearman_loss,
+                    "var_loss": var_loss,
+                    "mse_loss": mse_loss                }
+            else:
+                return {
+                    "val_loss": total_loss,
+                    "spearman_corr": self.spearman_corr,
+                    "spearman_loss": spearman_loss,
+                    "mse_loss": mse_loss                }
+        else:
+            return {
+                "val_loss": total_loss,
+                "mse_loss": mse_loss            }
 
 class ResidualBlock(nn.Module):
     def __init__(self, in_channels, out_channels):
@@ -359,6 +346,16 @@ class RankPreservingLayer(nn.Module):
         #print("RankPreservingLayer output shape:", output.shape)
         return output
 
+class CovarianceAttention(nn.Module):
+    def __init__(self, cov_matrix, input_dim):
+        super().__init__()
+        self.register_buffer('cov_inv', torch.linalg.pinv(cov_matrix))
+        # Remove projection layer since dimension matches
+        
+    def forward(self, x):
+        attention_scores = torch.einsum('bd,dc->bc', x, self.cov_inv)
+        return x * F.softmax(attention_scores, dim=-1)
+        
 class GeneEncoderDecoder(LightningModule):
     def __init__(self, lr=1e-5, gene_covariance=None, temperature=0.5, spearman_weight=1500):
         super().__init__()
@@ -368,8 +365,12 @@ class GeneEncoderDecoder(LightningModule):
         # Biological covariance constraints
         self.register_buffer('valid_genes_mask', gene_covariance['valid_genes'])
         self.register_buffer('ref_vars', gene_covariance['variances'])
-        
-        # Enhanced encoder architecture
+        self.init_encoder()
+        self.init_decoder(gene_covariance)
+        self.init_loss_function(gene_covariance, temperature, spearman_weight)
+        self.init_weights()
+
+    def init_encoder(self):
         self.encoder = nn.Sequential(
             spectral_norm(nn.Conv2d(3, 32, 3, padding=1)),
             nn.GELU(),
@@ -382,26 +383,28 @@ class GeneEncoderDecoder(LightningModule):
             nn.LayerNorm(512),
             nn.Dropout(0.5)
         )
-        
-        # Rank-aware decoder with variance preservation
+
+    def init_decoder(self, gene_covariance):
         self.decoder = nn.Sequential(
             RankAttentionWrapper(EnhancedRankAwareAttention(512)),
-            spectral_norm(nn.Linear(512, 1024)),
+            spectral_norm(nn.Linear(512, 460)),  # Match covariance dimension
+            CovarianceAttention(gene_covariance['cov'], input_dim=460),
             nn.GELU(),
-            RankPreservingLayer(1024),
+            RankPreservingLayer(460),  # Maintain dimension
             nn.Dropout(0.6),
-            spectral_norm(nn.Linear(1024, self.valid_gene_count)),
+            spectral_norm(nn.Linear(460, self.valid_gene_count)),
             VariancePreserver(gene_covariance['variances'])
         )
         
+    def init_loss_function(self, gene_covariance, temperature, spearman_weight):
         # Biological loss function
         self.lossFn = HybridLoss(
             gene_covariance=gene_covariance,
             temperature=temperature,
             spearman_weight=spearman_weight
         )
-        
-        # Proper initialization for biological feature preservation
+
+    def init_weights(self):
         for layer in self.decoder:
             if isinstance(layer, nn.Linear):
                 nn.init.kaiming_normal_(layer.weight, mode='fan_in', nonlinearity='relu')
@@ -413,7 +416,7 @@ class GeneEncoderDecoder(LightningModule):
             elif isinstance(layer, RankPreservingLayer):
                 nn.init.kaiming_normal_(layer.fc.weight, mode='fan_in', nonlinearity='relu')
                 nn.init.constant_(layer.fc.bias, 0.01)
-
+                
     def configure_optimizers(self):
         optimizer = AdamW(
             [{"params": self.parameters(), "weight_decay": 1e-4}],
@@ -577,8 +580,8 @@ def bind_trainer(diagnoses, diagnosis_mask, X_train_diagnosis, y_train_diagnosis
             )
             early_stop_callback = ResetEarlyStopping(
                 monitor="val_val_loss",
-                patience=20,  # Increased patience
-                min_delta=0.005,  # Larger delta for noisy metrics
+                patience=run.config.patience,  # Increased patience
+                min_delta=0.0001,  # Larger delta for noisy metrics
                 mode="min",
                 verbose=True
             )

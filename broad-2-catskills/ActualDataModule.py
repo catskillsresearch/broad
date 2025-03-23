@@ -66,7 +66,7 @@ class ActualDataModule(pl.LightningDataModule):
     def _create_dataloader(self, dataset, shuffle=False):
         return DataLoader(
             dataset,
-            batch_size=self.batch_size,
+            batch_size=max(2, self.batch_size),
             shuffle=shuffle,
             num_workers=self.num_workers,
             persistent_workers=True,

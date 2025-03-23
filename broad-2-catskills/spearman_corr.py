@@ -3,7 +3,7 @@ from torch.func import vmap
 
 class FastDiffRank(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, tau=1e-8):  # Lower temperature for precision
+    def forward(ctx, x, tau=1e-6):  # Lower temperature for precision
         ctx.save_for_backward(x)
         ctx.tau = tau
         batch_size, seq_len = x.shape
@@ -121,7 +121,6 @@ if __name__ == "__main__":
     loss = corr.mean()
     loss.backward()  # This should work without errors
     print(X.grad)  # Should show non-zero gradients
-    quit()
     
     import numpy as np
     from scipy.stats import spearmanr

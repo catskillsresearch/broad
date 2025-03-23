@@ -2,8 +2,9 @@ import torch
 from spearman_corr import spearman_corr
 
 def differentiable_hard_spearman_validation(y_hat, y):
-    rho = spearman_corr(y_hat, y, tau=0.1)
-    return rho.mean()
+    rho = spearman_corr(y_hat, y, tau=0.3)
+    rhom = rho.mean()
+    return rhom
 
 if __name__ == "__main__":
     import torch

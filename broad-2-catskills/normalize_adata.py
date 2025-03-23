@@ -1,5 +1,6 @@
 import scanpy as sc
 from log1p_normalization import log1p_normalization
+import numpy as np
 
 def normalize_adata(adata: sc.AnnData) -> sc.AnnData:
     """
