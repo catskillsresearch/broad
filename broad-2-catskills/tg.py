@@ -34,17 +34,17 @@ sweep_config = {
     "parameters": {
         "diagnosis": {"values": diagnoses[0:1]},
         "precision": {"value": "16-mixed"},
-        "patience": {"value": 100},
+        "patience": {"value": 10000},
         "cudnn_benchmark": {"values": [True]},
-        "batch_size": {"values": [9800]},  # Test different batch sizes
+        "batch_size": {"values": [1000]},  # Test different batch sizes
         "max_epochs": {"value": 100000},
-        "lr": {"values": [1e-2]},  # Test higher learning rates
+        "lr": {"values": [.001]},  # Test higher learning rates
         "gradient_clip_val": {"values": [100.0]},
-        "train_split": {"value": 0.8},
+        "train_split": {"value": 0.1},
         "val_split": {"value": 0.1},
         "float32_matmul_precision": {"values": ["high"]},
-        "temperature": {"values": [0.05]},  # Wider temperature range
-        "spearman_weight": {"values": [1000]},
+        "temperature": {"values": [0.1]},  # Wider temperature range
+        "spearman_weight": {"values": [500]},
     }
 }
 
@@ -198,7 +198,7 @@ class HybridLoss(nn.Module):
 
         mse_loss = self.calculate_mse_loss(valid_y_hat, valid_y)
         total_loss = mse_loss
-        if mse_loss < 0.2:
+        if mse_loss < 0.22:
             spearman_loss = self.calculate_spearman_loss(valid_y_hat, valid_y)
             total_loss += spearman_loss
             if spearman_loss > 0.5:
@@ -294,7 +294,7 @@ class EnhancedRankAwareAttention(nn.Module):
             nn.GELU(),
             nn.Linear(4*input_dim, input_dim)
         )
-
+        
     def forward(self, x):
         x = x.unsqueeze(1)
         attn_out, _ = self.attn(x, x, x)
@@ -347,14 +347,15 @@ class RankPreservingLayer(nn.Module):
         return output
 
 class CovarianceAttention(nn.Module):
-    def __init__(self, cov_matrix, input_dim):
+    def __init__(self, cov_matrix, input_dim, output_dim):
         super().__init__()
         self.register_buffer('cov_inv', torch.linalg.pinv(cov_matrix))
-        # Remove projection layer since dimension matches
-        
+        self.projection = nn.Linear(input_dim, output_dim)
+
     def forward(self, x):
-        attention_scores = torch.einsum('bd,dc->bc', x, self.cov_inv)
-        return x * F.softmax(attention_scores, dim=-1)
+        x_proj = self.projection(x)
+        attention_scores = torch.einsum('bd,dc->bc', x_proj, self.cov_inv)
+        return x_proj * F.softmax(attention_scores, dim=-1)
         
 class GeneEncoderDecoder(LightningModule):
     def __init__(self, lr=1e-5, gene_covariance=None, temperature=0.5, spearman_weight=1500):
@@ -372,26 +373,29 @@ class GeneEncoderDecoder(LightningModule):
 
     def init_encoder(self):
         self.encoder = nn.Sequential(
-            spectral_norm(nn.Conv2d(3, 32, 3, padding=1)),
+            spectral_norm(nn.Conv2d(3, 64, 3, padding=1)),  # Increased channels
             nn.GELU(),
-            ResidualBlock(32, 64),
-            nn.MaxPool2d(2),
             ResidualBlock(64, 128),
+            ResidualBlock(128, 256),  # Added extra residual block
+            nn.MaxPool2d(2),
+            ResidualBlock(256, 512),
             nn.AdaptiveAvgPool2d((8, 8)),
             nn.Flatten(),
-            spectral_norm(nn.Linear(128*8*8, 512)),
-            nn.LayerNorm(512),
-            nn.Dropout(0.5)
+            spectral_norm(nn.Linear(512*8*8, 1024)),  # Expanded latent space
+            nn.LayerNorm(1024),
+            nn.Dropout(0.3)  # Reduced dropout
         )
-
+        
     def init_decoder(self, gene_covariance):
         self.decoder = nn.Sequential(
-            RankAttentionWrapper(EnhancedRankAwareAttention(512)),
-            spectral_norm(nn.Linear(512, 460)),  # Match covariance dimension
-            CovarianceAttention(gene_covariance['cov'], input_dim=460),
+            RankAttentionWrapper(EnhancedRankAwareAttention(1024)),
+            spectral_norm(nn.Linear(1024, 1024)),
             nn.GELU(),
-            RankPreservingLayer(460),  # Maintain dimension
-            nn.Dropout(0.6),
+            RankPreservingLayer(1024),
+            CovarianceAttention(gene_covariance['cov'], input_dim=1024, output_dim=460),
+            nn.Dropout(0.4),
+            spectral_norm(nn.Linear(460, 460)),
+            RankPreservingLayer(460),
             spectral_norm(nn.Linear(460, self.valid_gene_count)),
             VariancePreserver(gene_covariance['variances'])
         )
@@ -420,11 +424,11 @@ class GeneEncoderDecoder(LightningModule):
     def configure_optimizers(self):
         optimizer = AdamW(
             [{"params": self.parameters(), "weight_decay": 1e-4}],
-            lr=3e-5,
-            betas=(0.9, 0.98),
-            eps=1e-8
+            lr=5e-5,  # Increased from 3e-5
+            betas=(0.95, 0.99),  # Smoother momentum
+            eps=1e-7
         )
-        
+            
         scheduler = {
             "scheduler": CosineAnnealingWarmRestarts(
                 optimizer,
@@ -438,13 +442,16 @@ class GeneEncoderDecoder(LightningModule):
 
     def on_after_backward(self):
         with torch.no_grad():
-            # Extreme gradient protection
+            # Per-parameter adaptive clipping
             for name, param in self.named_parameters():
-                if param.grad is not None and param.grad.norm(2).item() > 1e4:
-                    param.grad.zero_()
+                if param.grad is not None:
+                    grad_norm = param.grad.norm(2).item()
+                    if grad_norm > 1e3 or torch.isnan(param.grad).any():
+                        param.grad.zero_()
             
-            # Global gradient clipping
-            torch.nn.utils.clip_grad_norm_(self.parameters(), 0.5)
+            # Global clipping with adaptive threshold
+            max_norm = 0.5 * (1 + self.current_epoch/1000)  # Gradually relax clipping
+            torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm)
 
     def forward(self, x):
         x = x.permute(0, 3, 1, 2)
